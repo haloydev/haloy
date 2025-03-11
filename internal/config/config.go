@@ -14,7 +14,36 @@ const (
 
 	// DefaultContainerPort is the port on which your container serves HTTP.
 	DefaultContainerPort = 80
+
+	ConfigFileName = "apps.yml"
 )
+
+func DefaultConfigDirPath() (string, error) {
+	// First check if TURKIS_CONFIG_PATH is set.
+	if envPath, ok := os.LookupEnv("TURKIS_CONFIG_PATH"); ok && envPath != "" {
+		// Validate that the path exists and is a directory.
+		if info, err := os.Stat(envPath); err == nil && info.IsDir() {
+			return envPath, nil
+		}
+		return "", fmt.Errorf("TURKIS_CONFIG_PATH is set to '%s' but it is not a valid directory", envPath)
+	}
+
+	// Fallback to the default path.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "turkis"), nil
+}
+
+// DefaultConfigFilePath returns "~/.config/turkis/apps.yml".
+func DefaultConfigFilePath() (string, error) {
+	configDirPath, err := DefaultConfigDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(configDirPath, ConfigFileName), nil
+}
 
 // Domain represents either a simple canonical domain or a mapping that includes aliases.
 // When decoding a scalar, the value is assigned to the Domain field and Aliases will be empty.
@@ -63,36 +92,14 @@ type AppConfig struct {
 }
 
 // TraefikConfig contains global Traefik settings.
-type TraefikConfig struct {
+type TLSConfig struct {
 	Email string `yaml:"email"`
 }
 
 // Config represents the overall configuration.
 type Config struct {
-	Traefik TraefikConfig `yaml:"traefik"`
-	Apps    []AppConfig   `yaml:"apps"`
-}
-
-const (
-	ConfigFileName = "apps.yml"
-)
-
-// DefaultConfigPath returns "~/.config/turkis".
-func DefaultConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".config", "turkis"), nil
-}
-
-// DefaultConfigFilePath returns "~/.config/turkis/apps.yml".
-func DefaultConfigFilePath() (string, error) {
-	configPath, err := DefaultConfigPath()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(configPath, ConfigFileName), nil
+	TLS  TLSConfig   `yaml:"tls"`
+	Apps []AppConfig `yaml:"apps"`
 }
 
 // NormalizeConfig sets default values for the loaded configuration.
@@ -115,8 +122,7 @@ func NormalizeConfig(conf *Config) *Config {
 	return &normalized
 }
 
-// LoadAndValidateConfig loads the configuration from a file, normalizes it, and validates it.
-func LoadAndValidateConfig(path string) (*Config, error) {
+func LoadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config file '%s': %w", path, err)
@@ -125,7 +131,16 @@ func LoadAndValidateConfig(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
-	normalizedConfig := NormalizeConfig(&config)
+	return &config, nil
+}
+
+// LoadAndValidateConfig loads the configuration from a file, normalizes it, and validates it.
+func LoadAndValidateConfig(path string) (*Config, error) {
+	config, err := LoadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	normalizedConfig := NormalizeConfig(config)
 
 	if err := ValidateConfigFile(normalizedConfig); err != nil {
 		return nil, err

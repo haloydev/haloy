@@ -1,12 +1,12 @@
-package app
+package commands
 
 import (
 	"fmt"
 	"os/exec"
 	"strings"
 
-	"github.com/ameistad/turkis/config"
 	dnsutil "github.com/ameistad/turkis/internal"
+	"github.com/ameistad/turkis/internal/config"
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 )

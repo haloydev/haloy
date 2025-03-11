@@ -39,9 +39,8 @@ func ValidateHealthCheckPath(path string) error {
 
 // ValidateConfigFile checks that the Config is well-formed.
 func ValidateConfigFile(conf *Config) error {
-	// Validate Traefik configuration.
-	if conf.Traefik.Email == "" {
-		return errors.New("traefik acme email is missing in config")
+	if conf.TLS.Email == "" {
+		return errors.New("tls acme email is missing in config")
 	}
 
 	// Validate apps.

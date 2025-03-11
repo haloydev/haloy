@@ -5,7 +5,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/ameistad/turkis/config"
+	"github.com/ameistad/turkis/internal/config"
 )
 
 func RollbackToContainer(currentContainerID, targetContainerID string, healthCheckPath string) error {

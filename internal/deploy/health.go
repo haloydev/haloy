@@ -4,33 +4,15 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os/exec"
-	"strings"
 	"time"
 
-	"github.com/ameistad/turkis/config"
+	"github.com/ameistad/turkis/internal/config"
 	"github.com/fatih/color"
 )
 
-// getContainerIP wraps the docker inspect call to retrieve a container's IP on a given network.
-func getContainerIP(containerID, networkName string) (string, error) {
-	cmd := exec.Command("docker", "inspect", "--format",
-		fmt.Sprintf("{{(index .NetworkSettings.Networks \"%s\").IPAddress}}", networkName),
-		containerID)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("failed to get container IP: %w", err)
-	}
-	ip := strings.TrimSpace(string(out))
-	if ip == "" {
-		return "", fmt.Errorf("no IP address found for container %s on network %s", containerID, networkName)
-	}
-	return ip, nil
-}
-
 // HealthCheckContainer performs an HTTP health check on the specified container.
 func HealthCheckContainer(containerID string, healthCheckPath string) error {
-	ip, err := getContainerIP(containerID, config.DockerNetwork)
+	ip, err := GetContainerIP(containerID, config.DockerNetwork)
 	if err != nil {
 		return err
 	}

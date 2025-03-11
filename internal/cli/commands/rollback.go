@@ -1,10 +1,10 @@
-package app
+package commands
 
 import (
 	"fmt"
 
-	"github.com/ameistad/turkis/config"
-	"github.com/ameistad/turkis/deploy"
+	"github.com/ameistad/turkis/internal/config"
+	"github.com/ameistad/turkis/internal/deploy"
 	"github.com/spf13/cobra"
 )
 

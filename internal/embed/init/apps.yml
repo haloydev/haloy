@@ -1,5 +1,5 @@
-traefik:
-  email: "{{ .Traefik.Email }}"
+tls:
+  email: "{{ .TLS.Email }}"
 apps:
   - name: "example-app"
     domains:
