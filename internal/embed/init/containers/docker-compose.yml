@@ -11,12 +11,11 @@ services:
     volumes:
       - ./haproxy-config:/usr/local/etc/haproxy/config:ro
       - ./cert-storage:/usr/local/etc/haproxy/certs:rw
-      - webroot-storage:/var/www/lego:rw
-      - haproxy-socket:/var/run/haproxy:rw
       - ./entrypoint.sh:/entrypoint.sh:ro
+      - webroot-storage:/var/www/lego:rw
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
-    # Add user root to ensure proper socket permissions
     user: root
+    restart: unless-stopped
     networks:
       - turkis-network
 
@@ -34,14 +33,10 @@ services:
       # Enable Docker socket access for the golang docker client
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - webroot-storage:/var/www/lego:rw
-      - haproxy-socket:/var/run/haproxy:rw
     ports:
       - "127.0.0.1:8080:80"
-    environment:
-      # Set to true to use staging server for testing (for Let's Encrypt)
-      - LEGO_STAGING=${LEGO_STAGING:-false}
-    # Set user to root to ensure proper permissions for certificate directories
     user: root
+    restart: unless-stopped
     networks:
       - turkis-network
     depends_on:
@@ -54,4 +49,3 @@ networks:
 
 volumes:
   webroot-storage:
-  haproxy-socket:
