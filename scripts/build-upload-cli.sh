@@ -33,3 +33,18 @@ scp $BINARY_NAME ${USERNAME}@"$HOSTNAME":/home/${USERNAME}/$BINARY_NAME
 if [ -f $BINARY_NAME ]; then
     rm $BINARY_NAME
 fi
+
+# Build the Docker image from Dockerfile
+docker build --platform linux/amd64 -t turkis-manager -t turkis-manager:latest -f ../build/manager/Dockerfile ../
+
+# Save the image to a tarball
+docker save -o turkis-manager.tar turkis-manager
+
+# Upload the Docker image tarball via scp to the server's /tmp directory
+scp turkis-manager.tar ${USERNAME}@"$HOSTNAME":/tmp/turkis-manager.tar
+
+# Load the Docker image on the remote server and remove the tarball
+ssh ${USERNAME}@"$HOSTNAME" "docker load -i /tmp/turkis-manager.tar && rm /tmp/turkis-manager.tar"
+
+# Remove the local tarball
+rm turkis-manager.tar

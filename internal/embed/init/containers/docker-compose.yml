@@ -1,5 +1,5 @@
 services:
-  haproxy:
+  turkis-haproxy:
     image: haproxy:3.1.5
     labels:
       - "turkis.ignore=true"
@@ -19,7 +19,7 @@ services:
     networks:
       - turkis-network
 
-  manager:
+  turkis-manager:
     image: ghcr.io/ameistad/turkis-manager:latest
     labels:
       - "turkis.ignore=true"

@@ -19,7 +19,7 @@ RUN CGO_ENABLED=0 go build -o /turkis-manager ./cmd/manager
 FROM alpine:3.18
 
 # Install ca-certificates for HTTPS and curl for healthchecks
-RUN apk add --no-cache ca-certificates docker-cli socat
+RUN apk add --no-cache ca-certificates docker-cli
 
 # Copy the binary from the builder stage
 COPY --from=builder /turkis-manager /usr/local/bin/turkis-manager

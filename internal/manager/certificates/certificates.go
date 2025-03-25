@@ -120,13 +120,7 @@ func (m *Manager) RemoveDomain(domain string) {
 
 func (m *Manager) Refresh() {
 	m.logger.Infof("Refresh requested for certificate manager")
-	m.domainMutex.Lock()
-	defer m.domainMutex.Unlock()
-
-	// Trigger a renewal check immediately
-	m.logger.Infof("Running certificate renewal check")
 	m.checkRenewals()
-	m.logger.Infof("Certificate refresh completed")
 }
 
 // renewalLoop periodically checks for certificates that need renewal
@@ -149,11 +143,11 @@ func (m *Manager) renewalLoop() {
 
 func (m *Manager) checkRenewals() {
 	m.logger.Infof("Starting certificate renewal check")
-	
+
 	// Debug logging
 	m.logger.Infof("Available certificate directories: %s", m.config.CertDir)
 	m.logger.Infof("Available webroot directories: %s", m.config.WebRootDir)
-	
+
 	// Copy the current state of m.domains into a local map.
 	// This is necessary because holding the lock while doing I/O operations like
 	// file stat and certificate parsing could block other goroutines that need to add
@@ -218,7 +212,7 @@ func (m *Manager) checkRenewals() {
 
 func (m *Manager) obtainCertificate(domain string, email string) {
 	m.logger.Infof("Starting certificate obtainment for domain: %s with email: %s", domain, email)
-	
+
 	client, err := m.clientManager.LoadOrRegisterClient(email)
 	if err != nil {
 		m.logger.Errorf("Failed to load or register client for %s: %v", email, err)
