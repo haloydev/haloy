@@ -7,11 +7,13 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/ameistad/turkis/internal/config"
+	"github.com/ameistad/turkis/internal/manager/certificates"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
@@ -20,14 +22,11 @@ import (
 )
 
 const (
-	// RefreshInterval is how often to refresh the full configuration
-	RefreshInterval = 5 * time.Minute
-	// CertificatesDir is the directory where certificates are stored
-	CertificatesDir = "/usr/local/etc/haproxy/certs"
-	// WebRootDir is the directory for ACME HTTP-01 challenges
-	WebRootDir = "/var/www/lego"
-	// CertRefreshInterval is how often to check for certificate renewals
-	CertRefreshInterval = 12 * time.Hour
+	RefreshInterval  = 5 * time.Minute
+	HAProxyConfigDir = "/haproxy-config"
+	CertificatesDir  = "/cert-storage"
+	WebRootDir       = "/webroot-storage"
+	HTTPProviderPort = "8080"
 )
 
 var logger = logrus.New()
@@ -58,20 +57,27 @@ func RunManager(dryRun bool) {
 	eventsChan := make(chan ContainerEvent)
 	errorsChan := make(chan error)
 
-	// Initialize certificate manager if TLS is enabled
-	// var certManager *certificates.Manager
-	// var domainWatcher *certificates.DomainWatcher
+	certManager, err := certificates.NewManager(certificates.Config{
+		CertDir:          CertificatesDir,
+		WebRootDir:       WebRootDir,
+		HTTPProviderPort: HTTPProviderPort,
+		Logger:           logger,
+		TlsStaging:       true,
+	})
+	if err != nil {
+		logger.Fatalf("Failed to create certificate manager: %v", err)
+		return
+	}
 
 	// Start Docker event listener
 	go listenForDockerEvents(ctx, dockerClient, eventsChan, errorsChan)
 
+	// Start the certificate manager
+	certManager.Start()
+
 	// Start periodic full refresh
 	refreshTicker := time.NewTicker(RefreshInterval)
 	defer refreshTicker.Stop()
-
-	// Start certificate refresh ticker if TLS is enabled
-	certRefreshTicker := time.NewTicker(CertRefreshInterval)
-	defer certRefreshTicker.Stop()
 
 	fmt.Printf("Manager service started on network %s...\n", config.DockerNetwork)
 
@@ -81,9 +87,9 @@ func RunManager(dryRun bool) {
 		case <-sigChan:
 			fmt.Println("\nShutting down gracefully...")
 			// Stop certificate manager
-			// if certManager != nil {
-			// 	certManager.Stop()
-			// }
+			if certManager != nil {
+				certManager.Stop()
+			}
 			cancel()
 			return
 		case e := <-eventsChan:
@@ -114,6 +120,29 @@ func RunManager(dryRun bool) {
 						return
 					}
 
+					certDomains := make([]certificates.DomainEmail, 0)
+
+					for _, deployment := range deployments {
+						for _, domain := range deployment.Labels.Domains {
+							// Append the canonical domain.
+							certDomains = append(certDomains, certificates.DomainEmail{
+								Domain: domain.Canonical,
+								Email:  deployment.Labels.ACMEEmail,
+							})
+
+							// Append all alias domains.
+							for _, alias := range domain.Aliases {
+								certDomains = append(certDomains, certificates.DomainEmail{
+									Domain: alias,
+									Email:  deployment.Labels.ACMEEmail,
+								})
+							}
+
+						}
+					}
+
+					certManager.AddDomains(certDomains)
+					certManager.Refresh()
 					buf, err := CreateHAProxyConfig(deployments)
 					if err != nil {
 						log.Printf("Failed to create config %v", err)
@@ -127,7 +156,7 @@ func RunManager(dryRun bool) {
 					}
 
 					if !dryRun {
-						if err := os.WriteFile("/haproxy-config/haproxy.cfg", buf.Bytes(), 0644); err != nil {
+						if err := os.WriteFile(filepath.Join(HAProxyConfigDir, config.HAProxyConfigFileName), buf.Bytes(), 0644); err != nil {
 							log.Printf("Failed to write updated config file: %v", err)
 							return
 						}
@@ -140,11 +169,6 @@ func RunManager(dryRun bool) {
 						err = dockerClient.ContainerKill(ctx, haproxyID, "SIGUSR2")
 						if err != nil {
 							log.Printf("Failed to send SIGUSR2: %v", err)
-						} else {
-							log.Println("Sent SIGUSR2 to HAProxy")
-						}
-						if err != nil {
-							log.Printf("Failed to send SIGUSR2 to HAProxy: %v", err)
 						} else {
 							log.Println("Sent SIGUSR2 to HAProxy")
 						}
@@ -167,8 +191,8 @@ func RunManager(dryRun bool) {
 
 				// TODO: clean up old deployements:
 				// - remove old containers
-				// - remove old certificates
-				// - remove old HAProxy backends
+				// - remove domains from certManager
+				// - create new deployments
 				logger.Printf("Removing container %s", labels.AppName)
 
 			}
@@ -178,7 +202,6 @@ func RunManager(dryRun bool) {
 		case <-refreshTicker.C:
 			// Periodic full refresh
 			log.Println("Performing periodic HAProxy configuration refresh")
-
 			// Get all running containers on our network
 			containers, err := dockerClient.ContainerList(ctx, types.ContainerListOptions{})
 			if err != nil {
@@ -210,8 +233,6 @@ func RunManager(dryRun bool) {
 
 			log.Println("HAProxy configuration refresh completed")
 
-		case <-certRefreshTicker.C:
-			log.Println("Performing periodic certificate refresh")
 		}
 	}
 }

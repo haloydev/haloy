@@ -14,7 +14,6 @@ import (
 
 // KeyManager handles private key operations for the ACME client
 type KeyManager struct {
-	// Directory where keys are stored
 	keyDir string
 }
 
@@ -103,9 +102,7 @@ func (km *KeyManager) createKey(path string) (crypto.PrivateKey, error) {
 	return privateKey, nil
 }
 
-// sanitizeFilename creates a safe filename from an email address
 func sanitizeFilename(email string) string {
-	// Simple sanitization, replace special characters with underscore
 	result := ""
 	for _, c := range email {
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' {

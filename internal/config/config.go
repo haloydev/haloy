@@ -81,6 +81,10 @@ type Domain struct {
 	Aliases   []string `yaml:"aliases,omitempty"`
 }
 
+func (d *Domain) ToSlice() []string {
+	return append([]string{d.Canonical}, d.Aliases...)
+}
+
 // UnmarshalYAML handles decoding a Domain from either a plain scalar or a mapping.
 func (d *Domain) UnmarshalYAML(value *yaml.Node) error {
 	// If the YAML node is a scalar, treat it as a simple canonical domain.

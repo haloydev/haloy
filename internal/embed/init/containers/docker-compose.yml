@@ -32,7 +32,7 @@ services:
       - ./cert-storage:/cert-storage:rw
       # Enable Docker socket access for the golang docker client
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - webroot-storage:/var/www/lego:rw
+      - webroot-storage:/webroot-storage:rw
     ports:
       - "127.0.0.1:8080:80"
     user: root
