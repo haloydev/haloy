@@ -119,11 +119,14 @@ func (m *Manager) RemoveDomain(domain string) {
 }
 
 func (m *Manager) Refresh() {
+	m.logger.Infof("Refresh requested for certificate manager")
 	m.domainMutex.Lock()
 	defer m.domainMutex.Unlock()
 
 	// Trigger a renewal check immediately
+	m.logger.Infof("Running certificate renewal check")
 	m.checkRenewals()
+	m.logger.Infof("Certificate refresh completed")
 }
 
 // renewalLoop periodically checks for certificates that need renewal
@@ -145,6 +148,7 @@ func (m *Manager) renewalLoop() {
 }
 
 func (m *Manager) checkRenewals() {
+	m.logger.Infof("Starting certificate renewal check")
 	// Copy the current state of m.domains into a local map.
 	// This is necessary because holding the lock while doing I/O operations like
 	// file stat and certificate parsing could block other goroutines that need to add
@@ -155,11 +159,17 @@ func (m *Manager) checkRenewals() {
 	maps.Copy(domains, m.domains)
 	m.domainMutex.RUnlock()
 
+	m.logger.Infof("Checking renewals for %d domains", len(domains))
+	if len(domains) == 0 {
+		m.logger.Infof("No domains to check, renewal check complete")
+		return
+	}
+
 	for domain, data := range domains {
+		m.logger.Infof("Checking domain: %s", domain)
 		// Check if certificate exists and needs renewal
 		certFile := filepath.Join(m.config.CertDir, domain+".crt")
 		if _, err := os.Stat(certFile); os.IsNotExist(err) {
-
 			// Certificate doesn't exist, obtain it
 			m.logger.Infof("Certificate for %s doesn't exist, obtaining new certificate", domain)
 			m.obtainCertificate(domain, data.email)
@@ -192,34 +202,44 @@ func (m *Manager) checkRenewals() {
 		if time.Until(parsedCert.NotAfter) < 30*24*time.Hour {
 			m.logger.Infof("Certificate for %s expires soon, renewing", domain)
 			m.obtainCertificate(domain, data.email)
+		} else {
+			m.logger.Infof("Certificate for %s is valid until %s", domain, parsedCert.NotAfter)
 		}
 	}
+	m.logger.Infof("Certificate renewal check complete")
 }
 
 func (m *Manager) obtainCertificate(domain string, email string) {
+	m.logger.Infof("Starting certificate obtainment for domain: %s with email: %s", domain, email)
+	
 	client, err := m.clientManager.LoadOrRegisterClient(email)
 	if err != nil {
 		m.logger.Errorf("Failed to load or register client for %s: %v", email, err)
 		return
 	}
+	m.logger.Infof("Successfully loaded ACME client for email: %s", email)
 
 	request := certificate.ObtainRequest{
 		Domains: []string{domain},
 		Bundle:  true,
 	}
 
+	m.logger.Infof("Requesting certificate from ACME provider for domain: %s", domain)
 	certificates, err := client.Certificate.Obtain(request)
 	if err != nil {
 		m.logger.Errorf("Failed to obtain certificate for %s: %v", domain, err)
 		return
 	}
+	m.logger.Infof("Successfully obtained certificate for domain: %s", domain)
 
 	// Save the certificate
+	m.logger.Infof("Saving certificate for domain: %s", domain)
 	err = m.saveCertificate(domain, certificates)
 	if err != nil {
 		m.logger.Errorf("Failed to save certificate for %s: %v", domain, err)
 		return
 	}
+	m.logger.Infof("Successfully saved certificate for domain: %s", domain)
 }
 
 func (m *Manager) saveCertificate(domain string, cert *certificate.Resource) error {

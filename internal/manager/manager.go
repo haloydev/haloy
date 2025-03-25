@@ -14,6 +14,7 @@ import (
 
 	"github.com/ameistad/turkis/internal/config"
 	"github.com/ameistad/turkis/internal/manager/certificates"
+	"github.com/ameistad/turkis/internal/version"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
@@ -62,7 +63,7 @@ func RunManager(dryRun bool) {
 		WebRootDir:       WebRootDir,
 		HTTPProviderPort: HTTPProviderPort,
 		Logger:           logger,
-		TlsStaging:       true,
+		TlsStaging:       dryRun,
 	})
 	if err != nil {
 		logger.Fatalf("Failed to create certificate manager: %v", err)
@@ -79,7 +80,7 @@ func RunManager(dryRun bool) {
 	refreshTicker := time.NewTicker(RefreshInterval)
 	defer refreshTicker.Stop()
 
-	fmt.Printf("Manager service started on network %s...\n", config.DockerNetwork)
+	fmt.Printf("Turkis manager version %s started on network %s...\n", version.Version, config.DockerNetwork)
 
 	// Main event loop
 	for {
@@ -137,12 +138,16 @@ func RunManager(dryRun bool) {
 									Email:  deployment.Labels.ACMEEmail,
 								})
 							}
-
 						}
 					}
 
+					log.Print("Adding domains to certificate manager...")
 					certManager.AddDomains(certDomains)
+					log.Print("Refreshing certificates...")
 					certManager.Refresh()
+					log.Print("Certificate refresh completed successfully")
+
+					log.Printf("Generating HAProxy config for %s\n", labels.AppName)
 					buf, err := CreateHAProxyConfig(deployments)
 					if err != nil {
 						log.Printf("Failed to create config %v", err)
