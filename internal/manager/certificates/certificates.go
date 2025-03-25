@@ -149,15 +149,22 @@ func (m *Manager) renewalLoop() {
 
 func (m *Manager) checkRenewals() {
 	m.logger.Infof("Starting certificate renewal check")
+	
+	// Debug logging
+	m.logger.Infof("Available certificate directories: %s", m.config.CertDir)
+	m.logger.Infof("Available webroot directories: %s", m.config.WebRootDir)
+	
 	// Copy the current state of m.domains into a local map.
 	// This is necessary because holding the lock while doing I/O operations like
 	// file stat and certificate parsing could block other goroutines that need to add
 	// or remove domains. By working on a copy, we ensure thread-safe read access without
 	// holding the lock during potentially long-running operations.
+	m.logger.Infof("Acquiring read lock to copy domains")
 	m.domainMutex.RLock()
 	domains := make(map[string]DomainInfo, len(m.domains))
 	maps.Copy(domains, m.domains)
 	m.domainMutex.RUnlock()
+	m.logger.Infof("Released read lock after copying domains")
 
 	m.logger.Infof("Checking renewals for %d domains", len(domains))
 	if len(domains) == 0 {

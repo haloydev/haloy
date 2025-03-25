@@ -141,7 +141,7 @@ func RunManager(dryRun bool) {
 						}
 					}
 
-					log.Print("Adding domains to certificate manager...")
+					log.Printf("Adding domains %d to certificate manager...", len(certDomains))
 					certManager.AddDomains(certDomains)
 					log.Print("Refreshing certificates...")
 					certManager.Refresh()
