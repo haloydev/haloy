@@ -205,4 +205,4 @@ Turkis uses the following Docker container labels to configure HAProxy:
 
 ## License
 
-[BSD License](LICENSE)
+[MIT License](LICENSE)
