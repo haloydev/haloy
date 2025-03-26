@@ -16,6 +16,7 @@ import (
 	"github.com/ameistad/turkis/internal/manager/certificates"
 	"github.com/ameistad/turkis/internal/version"
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/client"
@@ -26,7 +27,6 @@ const (
 	RefreshInterval  = 5 * time.Minute
 	HAProxyConfigDir = "/haproxy-config"
 	CertificatesDir  = "/cert-storage"
-	WebRootDir       = "/webroot-storage"
 	HTTPProviderPort = "8080"
 )
 
@@ -59,13 +59,13 @@ func RunManager(dryRun bool) {
 	errorsChan := make(chan error)
 
 	// Create and start the certifications manager
-	certManager, err := certificates.NewManager(certificates.Config{
+	certManagerConfig := certificates.Config{
 		CertDir:          CertificatesDir,
-		WebRootDir:       WebRootDir,
 		HTTPProviderPort: HTTPProviderPort,
 		Logger:           logger,
 		TlsStaging:       dryRun,
-	})
+	}
+	certManager, err := certificates.NewManager(certManagerConfig)
 
 	if err != nil {
 		logger.Fatalf("Failed to create certificate manager: %v", err)
@@ -206,7 +206,7 @@ func RunManager(dryRun bool) {
 			// Periodic full refresh
 			log.Println("Performing periodic HAProxy configuration refresh")
 			// Get all running containers on our network
-			containers, err := dockerClient.ContainerList(ctx, types.ContainerListOptions{})
+			containers, err := dockerClient.ContainerList(ctx, container.ListOptions{})
 			if err != nil {
 				log.Printf("Error listing containers for refresh: %v", err)
 				continue
@@ -247,7 +247,7 @@ func listenForDockerEvents(ctx context.Context, dockerClient *client.Client, eve
 	filterArgs.Add("type", "container")
 
 	// Start listening for events
-	eventOptions := types.EventsOptions{
+	eventOptions := events.ListOptions{
 		Filters: filterArgs,
 	}
 

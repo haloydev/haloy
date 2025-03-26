@@ -17,7 +17,6 @@ import (
 
 type Config struct {
 	CertDir          string
-	WebRootDir       string
 	HTTPProviderPort string
 	Logger           *logrus.Logger
 	TlsStaging       bool
@@ -50,10 +49,6 @@ func NewManager(config Config) (*Manager, error) {
 	// Create directories if they don't exist
 	if err := os.MkdirAll(config.CertDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create certificate directory: %w", err)
-	}
-
-	if err := os.MkdirAll(config.WebRootDir, 0755); err != nil {
-		return nil, fmt.Errorf("failed to create webroot directory: %w", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -140,7 +135,6 @@ func (m *Manager) checkRenewals() {
 
 	// Debug logging
 	m.logger.Infof("Available certificate directories: %s", m.config.CertDir)
-	m.logger.Infof("Available webroot directories: %s", m.config.WebRootDir)
 
 	// Copy the current state of m.domains into a local map.
 	// This is necessary because holding the lock while doing I/O operations like

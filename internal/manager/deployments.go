@@ -7,6 +7,7 @@ import (
 
 	"github.com/ameistad/turkis/internal/config"
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 )
 
@@ -22,7 +23,7 @@ type Deployment struct {
 
 func CreateDeployments(ctx context.Context, dockerClient *client.Client) ([]Deployment, error) {
 	deploymentsMap := make(map[string]Deployment)
-	containers, err := dockerClient.ContainerList(ctx, types.ContainerListOptions{})
+	containers, err := dockerClient.ContainerList(ctx, container.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
