@@ -1,10 +1,10 @@
 apps:
   - name: "turkis-test"
     domains:
-      - canonical: "example.com"
+      - domain: "example.com"
         aliases:
           - "www.example.com"
-      - "test.example.com"
+      - domain: "test.example.com"
     acmeEmail: "tls@example.com"
     dockerfile: "{{ .ConfigDirPath }}/test-website/Dockerfile"
     buildContext: "{{ .ConfigDirPath }}/test-website"

@@ -58,6 +58,7 @@ func RunManager(dryRun bool) {
 	eventsChan := make(chan ContainerEvent)
 	errorsChan := make(chan error)
 
+	// Create and start the certifications manager
 	certManager, err := certificates.NewManager(certificates.Config{
 		CertDir:          CertificatesDir,
 		WebRootDir:       WebRootDir,
@@ -65,16 +66,15 @@ func RunManager(dryRun bool) {
 		Logger:           logger,
 		TlsStaging:       dryRun,
 	})
+
 	if err != nil {
 		logger.Fatalf("Failed to create certificate manager: %v", err)
 		return
 	}
+	certManager.Start()
 
 	// Start Docker event listener
 	go listenForDockerEvents(ctx, dockerClient, eventsChan, errorsChan)
-
-	// Start the certificate manager
-	certManager.Start()
 
 	// Start periodic full refresh
 	refreshTicker := time.NewTicker(RefreshInterval)
@@ -87,7 +87,6 @@ func RunManager(dryRun bool) {
 		select {
 		case <-sigChan:
 			fmt.Println("\nShutting down gracefully...")
-			// Stop certificate manager
 			if certManager != nil {
 				certManager.Stop()
 			}
@@ -97,7 +96,6 @@ func RunManager(dryRun bool) {
 			switch e.Event.Action {
 			case "start":
 				log.Printf("Container %s event: %s", e.Event.Action, e.Event.Actor.ID[:12])
-				// Get container details
 
 				labels, err := config.ParseContainerLabels(e.Container.Config.Labels)
 				if err != nil {

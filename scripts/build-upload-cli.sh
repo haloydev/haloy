@@ -35,7 +35,7 @@ if [ -f $BINARY_NAME ]; then
 fi
 
 # Build the Docker image from Dockerfile
-docker build --platform linux/amd64 -t turkis-manager -t turkis-manager:latest -f ../build/manager/Dockerfile ../
+docker build --platform linux/amd64 -t turkis-manager -t turkis-manager:latest -t ghcr.io/ameistad/turkis-manager:latest -f ../build/manager/Dockerfile ../
 
 # Save the image to a tarball
 docker save -o turkis-manager.tar turkis-manager

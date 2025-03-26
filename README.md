@@ -64,10 +64,10 @@ Edit the configuration file at `~/.config/turkis/apps.yml`:
 apps:
   - name: "example-app"
     domains:
-      - canonical: "example.com"
+      - domain: "example.com"
         aliases:
           - "www.example.com"
-      - "api.example.com"
+      - domain: "api.example.com"
     port: 8080 # Optional: Default is 80
     dockerfile: "/path/to/your/Dockerfile"
     buildContext: "/path/to/your/app"

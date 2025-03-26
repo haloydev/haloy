@@ -77,7 +77,7 @@ func HAProxyConfigFilePath() (string, error) {
 // Domain represents either a simple canonical domain or a mapping that includes aliases.
 // When decoding a scalar, the value is assigned to the Domain field and Aliases will be empty.
 type Domain struct {
-	Canonical string   `yaml:"canonical"`
+	Canonical string   `yaml:"domain"`
 	Aliases   []string `yaml:"aliases,omitempty"`
 }
 

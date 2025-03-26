@@ -31,7 +31,8 @@ func CreateHAProxyConfig(deployments []Deployment) (bytes.Buffer, error) {
 				canonicalACLs = append(canonicalACLs, canonicalACLName)
 
 				httpFrontend += fmt.Sprintf("%sacl %s hdr(host) -i %s\n", indent, canonicalACLName, domain.Canonical)
-				httpFrontend += fmt.Sprintf("%shttp-request redirect code 301 location https://%s%%[path] if %s\n",
+				// Redirect HTTP to HTTPS for the canonical domain but exclude ACME challenge.
+				httpFrontend += fmt.Sprintf("%shttp-request redirect code 301 location https://%s%%[path] if %s !is_acme_challenge\n",
 					indent, domain.Canonical, canonicalACLName)
 
 				for _, alias := range domain.Aliases {

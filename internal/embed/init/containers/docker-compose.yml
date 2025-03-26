@@ -12,7 +12,7 @@ services:
       - ./haproxy-config:/usr/local/etc/haproxy/config:ro
       - ./cert-storage:/usr/local/etc/haproxy/certs:rw
       - ./entrypoint.sh:/entrypoint.sh:ro
-      - webroot-storage:/var/www/lego:rw
+      - ./error-pages:/usr/local/etc/haproxy/errors:ro
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
     user: root
     restart: unless-stopped
@@ -32,20 +32,16 @@ services:
       - ./cert-storage:/cert-storage:rw
       # Enable Docker socket access for the golang docker client
       - /var/run/docker.sock:/var/run/docker.sock:ro
-      - webroot-storage:/webroot-storage:rw
     ports:
-      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8080:8080"
     user: root
     restart: unless-stopped
     networks:
       - turkis-network
     depends_on:
-      - haproxy
+      - turkis-haproxy
 
 networks:
   turkis-network:
     name: turkis-public
     external: true
-
-volumes:
-  webroot-storage:

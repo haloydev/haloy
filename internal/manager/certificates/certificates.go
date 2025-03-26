@@ -86,12 +86,6 @@ func (m *Manager) Start() {
 }
 
 func (m *Manager) Stop() {
-	if m.clientManager.sharedHTTPProvider != nil {
-		err := m.clientManager.sharedHTTPProvider.CleanUp("", "", "")
-		if err != nil {
-			m.logger.Errorf("Failed to clean up HTTP provider: %v", err)
-		}
-	}
 	m.cancel()
 }
 
