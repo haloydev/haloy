@@ -98,24 +98,13 @@ turkis list
 turkis rollback example-app
 ```
 
-## Configuration Reference
-
-### TLS Configuration
-
-The `tls` section configures TLS certificate provisioning:
-
-```yaml
-tls:
-  email: "your-email@example.com"  # Required for Let's Encrypt notifications
-```
-
+## Configuration
 ### App Configuration
 
 Each app in the `apps` array can have the following properties:
 
 - `name`: Unique name for the app (required)
-- `domains`: List of domains for the app (required)
-  - Simple format: `"example.com"`
+- `domains`: List of domains for the app (required) 
   - With aliases: `{ domain: "example.com", aliases: ["www.example.com"] }`
 - `dockerfile`: Path to your Dockerfile (required)
 - `buildContext`: Build context directory for Docker (required)
@@ -216,4 +205,4 @@ Turkis uses the following Docker container labels to configure HAProxy:
 
 ## License
 
-[MIT License](LICENSE)
+[BSD License](LICENSE)
