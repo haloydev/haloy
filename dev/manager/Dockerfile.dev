@@ -1,7 +1,7 @@
 # Build the development image
 # docker build -t turkis-manager-dev -f ./dev/manager/Dockerfile.dev .
 
-FROM golang:1.23-alpine
+FROM golang:1.24-alpine
 
 # Install development tools and runtime dependencies
 RUN apk add --no-cache \
