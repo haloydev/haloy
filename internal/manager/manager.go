@@ -15,7 +15,6 @@ import (
 	"github.com/ameistad/turkis/internal/config"
 	"github.com/ameistad/turkis/internal/manager/certificates"
 	"github.com/ameistad/turkis/internal/version"
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
@@ -34,7 +33,7 @@ var logger = logrus.New()
 
 type ContainerEvent struct {
 	Event     events.Message
-	Container types.ContainerJSON
+	Container container.InspectResponse
 }
 
 func RunManager(dryRun bool) {
@@ -297,7 +296,7 @@ func listenForDockerEvents(ctx context.Context, dockerClient *client.Client, eve
 }
 
 // isContainerEligible checks if a container should be handled by turkis.
-func isContainerEligible(container types.ContainerJSON) bool {
+func isContainerEligible(container container.InspectResponse) bool {
 	if container.Config.Labels["turkis.ignore"] == "true" {
 		return false
 	}
@@ -306,7 +305,7 @@ func isContainerEligible(container types.ContainerJSON) bool {
 	return isOnNetwork
 }
 
-func isOnNetworkCheck(container types.ContainerJSON, networkName string) bool {
+func isOnNetworkCheck(container container.InspectResponse, networkName string) bool {
 	for netName := range container.NetworkSettings.Networks {
 		if netName == networkName {
 			return true
