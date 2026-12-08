@@ -127,9 +127,8 @@ func (dm *DeploymentManager) DiscoverContainers(ctx context.Context, logger *slo
 
 		// Validate port configuration
 		labelPortString := labels.Port.String()
-		exposedPorts := declaredExposedPorts(containerInfo.Config.ExposedPorts, containerInfo.HostConfig.PortBindings)
-		if !validateContainerPort(exposedPorts, labelPortString) {
-			exposedPortsStr := exposedPortsAsString(exposedPorts)
+		if !validateContainerPort(containerInfo.Config.ExposedPorts, containerInfo.HostConfig.PortBindings, labelPortString) {
+			exposedPortsStr := exposedPortsAsString(declaredExposedPorts(containerInfo.Config.ExposedPorts, containerInfo.HostConfig.PortBindings))
 			failed = append(failed, FailedContainer{
 				ContainerID: containerInfo.ID,
 				Labels:      labels,
@@ -434,20 +433,32 @@ func declaredExposedPorts(exposedPorts nat.PortSet, portBindings nat.PortMap) na
 	return declared
 }
 
-// validateContainerPort checks if the port specified in labels matches any exposed port on the container
-func validateContainerPort(exposedPorts nat.PortSet, labelPort string) bool {
+// validateContainerPort checks if the port specified in labels matches any exposed port on the container.
+// Ports exposed only because they were published via portBindings are ignored unless one of them is the
+// configured TCP HTTP port itself.
+func validateContainerPort(exposedPorts nat.PortSet, portBindings nat.PortMap, labelPort string) bool {
 	if labelPort == "" {
 		labelPort = constants.DefaultContainerPort
 	}
 
-	// If no ports are exposed, we cannot validate but assume it's valid
+	// If the configured HTTP port itself is exposed on TCP (even if it is also
+	// published in portBindings), accept it.
+	for exposedPort := range exposedPorts {
+		if exposedPort.Port() == labelPort && exposedPort.Proto() == "tcp" {
+			return true
+		}
+	}
+
+	declared := declaredExposedPorts(exposedPorts, portBindings)
+
+	// If no non-published ports are exposed, we cannot validate but assume it's valid
 	// The health check will catch actual connectivity issues
-	if len(exposedPorts) == 0 {
+	if len(declared) == 0 {
 		return true
 	}
 
-	// Check if the label port exists in the exposed ports
-	for exposedPort := range exposedPorts {
+	// Check if the label port exists in the remaining declared exposed ports
+	for exposedPort := range declared {
 		if exposedPort.Port() == labelPort {
 			return true
 		}

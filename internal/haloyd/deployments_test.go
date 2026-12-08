@@ -245,6 +245,20 @@ func TestContainerPortValidationIgnoresPublishedPorts(t *testing.T) {
 			want:      false,
 		},
 		{
+			name:      "http port also published alongside another image EXPOSE",
+			exposed:   nat.PortSet{"3000/tcp": {}, "9090/tcp": {}},
+			bindings:  nat.PortMap{"3000/tcp": {{HostIP: "127.0.0.1", HostPort: "3000"}}},
+			labelPort: "3000",
+			want:      true,
+		},
+		{
+			name:      "udp published port with same number does not satisfy http port when another port is exposed",
+			exposed:   nat.PortSet{"3000/udp": {}, "80/tcp": {}},
+			bindings:  nat.PortMap{"3000/udp": {{HostPort: "3000"}}},
+			labelPort: "3000",
+			want:      false,
+		},
+		{
 			name:      "no published ports",
 			exposed:   nat.PortSet{"80/tcp": {}},
 			labelPort: "3000",
@@ -254,7 +268,7 @@ func TestContainerPortValidationIgnoresPublishedPorts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := validateContainerPort(declaredExposedPorts(tt.exposed, tt.bindings), tt.labelPort)
+			got := validateContainerPort(tt.exposed, tt.bindings, tt.labelPort)
 			if got != tt.want {
 				t.Fatalf("validateContainerPort() = %v, want %v", got, tt.want)
 			}
