@@ -10,14 +10,15 @@ set -e
 #   haloy-proxy - data plane (ports 80/443), keeps serving while haloyd restarts
 #
 # USAGE:
-#   upgrade-server.sh                    Upgrade the Haloy server. A compatible
-#                                        haloy-proxy keeps serving without a
-#                                        restart. If the target haloyd requires
-#                                        a newer proxy generation or schema, the
-#                                        proxy is upgraded first (brief restart).
-#                                        Pre-split installs are migrated first.
-#   upgrade-server.sh --component=proxy  Force the latest haloy-proxy build
-#                                        (brief restart).
+#   curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh
+#       Upgrade the Haloy server. A compatible haloy-proxy keeps serving
+#       without a restart. If the target haloyd requires a newer proxy
+#       generation or schema, the proxy is upgraded first (brief restart).
+#       Pre-split installs are migrated first.
+#
+#   curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy
+#   curl -fsSL https://sh.haloy.dev/upgrade-server.sh | COMPONENT=proxy sh
+#       Force the latest haloy-proxy build (brief restart).
 
 GITHUB_REPO="${GITHUB_REPO:-haloydev/haloy}"
 SERVICE_NAME="${HALOYD_SERVICE_NAME:-haloyd}"
@@ -681,14 +682,16 @@ cleanup() {
 
 trap cleanup EXIT
 
-COMPONENT="haloyd"
+COMPONENT="${COMPONENT:-haloyd}"
 for arg in "$@"; do
     case "$arg" in
-        --component=haloyd) COMPONENT="haloyd" ;;
-        --component=proxy) COMPONENT="proxy" ;;
-        --component=*) error_exit "Unknown component '${arg#--component=}' (use haloyd or proxy)" ;;
+        --component=*) COMPONENT="${arg#--component=}" ;;
     esac
 done
+case "$COMPONENT" in
+    haloyd | proxy) ;;
+    *) error_exit "Unknown component '$COMPONENT' (use haloyd or proxy)" ;;
+esac
 
 echo "Starting Haloy server upgrade..."
 
@@ -787,7 +790,7 @@ haloyd)
         if [ "$(normalize_version "$PROXY_CURRENT_VERSION")" != "$NORM_LATEST" ]; then
             echo "Note: haloy-proxy is running $PROXY_CURRENT_VERSION (release is $LATEST_VERSION)."
             echo "      It is compatible, but it will not pick up proxy changes from newer releases."
-            echo "      To upgrade it (brief traffic pause): upgrade-server.sh --component=proxy"
+            echo "      To upgrade it (brief traffic pause): curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy"
         fi
     fi
 
@@ -974,5 +977,5 @@ echo ""
 echo "Haloy server upgrade completed successfully!"
 if [ "$MODE" = "migrate" ]; then
     echo "Future haloyd upgrades will not interrupt traffic."
-    echo "To upgrade the proxy itself later: upgrade-server.sh --component=proxy"
+    echo "To upgrade the proxy itself later: curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy"
 fi

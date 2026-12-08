@@ -400,8 +400,8 @@ func TestUpgradeServerNotesStaleCompatibleProxy(t *testing.T) {
 	if !strings.Contains(output, "haloy-proxy is running v1.0.0 (release is v1.1.0)") {
 		t.Fatalf("expected stale proxy note in output, got:\n%s", output)
 	}
-	if !strings.Contains(output, "--component=proxy") {
-		t.Fatalf("expected proxy upgrade hint in output, got:\n%s", output)
+	if !strings.Contains(output, "curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy") {
+		t.Fatalf("expected copy-pasteable curl proxy upgrade hint in output, got:\n%s", output)
 	}
 }
 
@@ -538,6 +538,73 @@ func TestUpgradeServerProxyComponent(t *testing.T) {
 	}
 	if strings.Contains(log, "systemctl stop haloyd") {
 		t.Fatalf("proxy upgrade must not stop haloyd, got log:\n%s", log)
+	}
+}
+
+func TestUpgradeServerProxyComponentEnvVar(t *testing.T) {
+	f := newUpgradeFixture(t)
+
+	output, err := runUpgradeScript(t, f, "COMPONENT=proxy")
+	if err != nil {
+		t.Fatalf("expected successful proxy upgrade via COMPONENT env var, got %v:\n%s", err, output)
+	}
+
+	if got := readFile(t, f.proxyPath); !strings.Contains(got, "v1.1.0") {
+		t.Fatalf("expected upgraded proxy binary, got:\n%s", got)
+	}
+	if got := readFile(t, f.haloydPath); !strings.Contains(got, "v1.0.0") {
+		t.Fatalf("haloyd binary must be untouched on proxy upgrade, got:\n%s", got)
+	}
+
+	// Invalid COMPONENT env var must fail fast before touching services.
+	fBad := newUpgradeFixture(t)
+	output, err = runUpgradeScript(t, fBad, "COMPONENT=bogus")
+	if err == nil {
+		t.Fatalf("expected failure for invalid COMPONENT env var, got:\n%s", output)
+	}
+	if !strings.Contains(output, "Unknown component 'bogus'") {
+		t.Fatalf("expected unknown component error, got:\n%s", output)
+	}
+}
+
+func TestUpgradeServerProxyComponentPiped(t *testing.T) {
+	f := newUpgradeFixture(t)
+
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scriptBytes, err := os.ReadFile(filepath.Join(wd, "upgrade-server.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("sh", "-s", "--", "--component=proxy")
+	cmd.Stdin = bytes.NewReader(scriptBytes)
+	cmd.Env = append(
+		os.Environ(),
+		"PATH="+f.binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"HALOY_UPGRADE_INIT_SYSTEM=systemd",
+		"HALOY_UPGRADE_SLEEP_SECONDS=0",
+		"HALOY_SYSTEMD_UNIT_DIR="+f.unitDir,
+		"HALOY_INIT_D_DIR="+f.root,
+		"HALOYD_TARGET="+f.haloydPath,
+		"HALOY_OLD_VERSION=v1.0.0",
+		"HALOY_TEST_LOG="+f.logPath,
+		"HALOY_DOWNLOAD_PATH_LOG="+f.downloadPath,
+	)
+
+	var output bytes.Buffer
+	cmd.Stdout = &output
+	cmd.Stderr = &output
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("expected successful piped proxy upgrade, got %v:\n%s", err, output.String())
+	}
+	if got := readFile(t, f.proxyPath); !strings.Contains(got, "v1.1.0") {
+		t.Fatalf("expected upgraded proxy binary, got:\n%s", got)
+	}
+	if got := readFile(t, f.haloydPath); !strings.Contains(got, "v1.0.0") {
+		t.Fatalf("haloyd binary must be untouched on proxy upgrade, got:\n%s", got)
 	}
 }
 
