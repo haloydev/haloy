@@ -448,12 +448,12 @@ func TestBuildConfig_Validate(t *testing.T) {
 				Push: BuildPushOptionRegistry,
 				Args: []BuildArg{
 					{
-						Name:        "NODE_ENV",
-						ValueSource: ValueSource{Value: "production"},
+						Name:  "NODE_ENV",
+						Value: "production",
 					},
 					{
-						Name:        "VERSION",
-						ValueSource: ValueSource{From: &SourceReference{Env: "BUILD_VERSION"}},
+						Name: "VERSION",
+						From: &SourceReference{Env: "BUILD_VERSION"},
 					},
 				},
 			},
@@ -465,8 +465,8 @@ func TestBuildConfig_Validate(t *testing.T) {
 				Push: BuildPushOptionServer,
 				Args: []BuildArg{
 					{
-						Name:        "",
-						ValueSource: ValueSource{Value: "test"},
+						Name:  "",
+						Value: "test",
 					},
 				},
 			},

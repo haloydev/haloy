@@ -76,8 +76,8 @@ func TestEnsureDiskSpaceForUpload_SameFilesystemCountsTempAndDockerTogether(t *t
 		t.Fatal("expected insufficient disk space error")
 	}
 
-	var diskErr *insufficientDiskSpaceError
-	if !strings.Contains(err.Error(), "insufficient disk space") || !errors.As(err, &diskErr) {
+	diskErr, ok := errors.AsType[*insufficientDiskSpaceError](err)
+	if !strings.Contains(err.Error(), "insufficient disk space") || !ok {
 		t.Fatalf("err = %v, want insufficient disk space error", err)
 	}
 	if diskErr.RequiredBytes != requiredBytes {
@@ -107,8 +107,8 @@ func TestEnsureDiskSpaceForUpload_DifferentFilesystemsChecksSeparately(t *testin
 		t.Fatal("expected insufficient disk space error")
 	}
 
-	var diskErr *insufficientDiskSpaceError
-	if !errors.As(err, &diskErr) {
+	diskErr, ok := errors.AsType[*insufficientDiskSpaceError](err)
+	if !ok {
 		t.Fatalf("err = %v, want insufficient disk space error", err)
 	}
 	if diskErr.Path != dockerRoot {

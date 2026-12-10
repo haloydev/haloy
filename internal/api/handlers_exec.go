@@ -54,14 +54,11 @@ func (s *APIServer) handleExec() http.HandlerFunc {
 		var wg sync.WaitGroup
 
 		for i, containerID := range targetIDs {
-			wg.Add(1)
-			go func(idx int, cID string) {
-				defer wg.Done()
-
-				stdout, stderr, exitCode, err := docker.ExecInContainer(ctx, cli, cID, req.Command)
+			wg.Go(func() {
+				stdout, stderr, exitCode, err := docker.ExecInContainer(ctx, cli, containerID, req.Command)
 
 				result := apitypes.ExecResult{
-					ContainerID: helpers.SafeIDPrefix(cID),
+					ContainerID: helpers.SafeIDPrefix(containerID),
 					ExitCode:    exitCode,
 					Stdout:      stdout,
 					Stderr:      stderr,
@@ -71,8 +68,8 @@ func (s *APIServer) handleExec() http.HandlerFunc {
 					result.Error = err.Error()
 				}
 
-				results[idx] = result
-			}(i, containerID)
+				results[i] = result
+			})
 		}
 
 		wg.Wait()

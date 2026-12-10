@@ -106,8 +106,7 @@ func TestShutdownForceClosesAPIUpgradeTunnel(t *testing.T) {
 	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 	for {
 		if _, err := reader.ReadByte(); err != nil {
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
+			if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 				t.Fatal("client tunnel remained open after proxy shutdown")
 			}
 			break

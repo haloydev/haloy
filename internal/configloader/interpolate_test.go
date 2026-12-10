@@ -9,10 +9,8 @@ import (
 
 func makeEnv(name, value string) config.EnvVar {
 	return config.EnvVar{
-		Name: name,
-		ValueSource: config.ValueSource{
-			Value: value,
-		},
+		Name:  name,
+		Value: value,
 	}
 }
 

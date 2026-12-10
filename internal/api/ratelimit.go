@@ -13,7 +13,7 @@ import (
 
 type visitor struct {
 	limiter  *rate.Limiter
-	lastSeen int64 // UnixNano, accessed atomically
+	lastSeen atomic.Int64 // UnixNano
 }
 type RateLimiter struct {
 	mu       sync.RWMutex
@@ -38,20 +38,19 @@ func (rl *RateLimiter) getVisitor(ip string) *rate.Limiter {
 	rl.mu.RUnlock()
 	if exists {
 		// Thread-safe update
-		atomic.StoreInt64(&v.lastSeen, time.Now().UnixNano())
+		v.lastSeen.Store(time.Now().UnixNano())
 		return v.limiter
 	}
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 	if v, exists = rl.visitors[ip]; exists {
-		atomic.StoreInt64(&v.lastSeen, time.Now().UnixNano())
+		v.lastSeen.Store(time.Now().UnixNano())
 		return v.limiter
 	}
 	limiter := rate.NewLimiter(rl.r, rl.b)
-	rl.visitors[ip] = &visitor{
-		limiter:  limiter,
-		lastSeen: time.Now().UnixNano(),
-	}
+	v = &visitor{limiter: limiter}
+	v.lastSeen.Store(time.Now().UnixNano())
+	rl.visitors[ip] = v
 	return limiter
 }
 
@@ -62,7 +61,7 @@ func (rl *RateLimiter) cleanup() {
 		rl.mu.Lock()
 		for ip, v := range rl.visitors {
 			// Thread-safe read
-			lastSeen := time.Unix(0, atomic.LoadInt64(&v.lastSeen))
+			lastSeen := time.Unix(0, v.lastSeen.Load())
 			if time.Since(lastSeen) > 3*time.Minute {
 				delete(rl.visitors, ip)
 			}
@@ -93,8 +92,11 @@ func clientIP(r *http.Request) string {
 	if xff == "" {
 		return ip
 	}
-	hops := strings.Split(xff, ",")
-	if last := strings.TrimSpace(hops[len(hops)-1]); last != "" {
+	_, last, found := strings.CutLast(xff, ",")
+	if !found {
+		last = xff
+	}
+	if last = strings.TrimSpace(last); last != "" {
 		return last
 	}
 	return ip

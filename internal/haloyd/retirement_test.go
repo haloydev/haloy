@@ -178,7 +178,7 @@ func TestPeriodicPublicationRecovery(t *testing.T) {
 		return nil
 	})})
 	u.certManager = certs
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		err := u.reconcile(t.Context(), discardLogger(), TriggerPeriodicRefresh, nil, nil)
 		if (err != nil) != (i == 0) || certs.refreshes != i+1 || certs.cleanups != i {
 			t.Fatalf("round %d: error %v certs %+v", i, err, certs)

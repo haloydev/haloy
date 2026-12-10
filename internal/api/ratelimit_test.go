@@ -57,3 +57,23 @@ func TestClientIP_NonLoopbackIgnoresForwardedFor(t *testing.T) {
 		t.Fatalf("clientIP() = %q, want remote address %q", got, "203.0.113.9")
 	}
 }
+
+func TestClientIP_LoopbackSingleForwardedFor(t *testing.T) {
+	r := httptest.NewRequest("GET", "/v1/version", nil)
+	r.RemoteAddr = "127.0.0.1:53422"
+	r.Header.Set("X-Forwarded-For", "198.51.100.7")
+
+	if got := clientIP(r); got != "198.51.100.7" {
+		t.Fatalf("clientIP() = %q, want %q", got, "198.51.100.7")
+	}
+}
+
+func TestClientIP_LoopbackEmptyTrailingHopFallsBackToRemoteAddr(t *testing.T) {
+	r := httptest.NewRequest("GET", "/v1/version", nil)
+	r.RemoteAddr = "127.0.0.1:53422"
+	r.Header.Set("X-Forwarded-For", "1.2.3.4,   ")
+
+	if got := clientIP(r); got != "127.0.0.1" {
+		t.Fatalf("clientIP() = %q, want remote address %q", got, "127.0.0.1")
+	}
+}

@@ -23,11 +23,10 @@ func (s *APIServer) handleVersion() http.HandlerFunc {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
 			if status, err := s.proxyStatus(ctx); err == nil {
-				compatible := proxywire.IsProxyCompatible(status.Generation, status.SchemaVersion)
 				response.ProxyVersion = status.Version
 				response.ProxyGeneration = proxywire.NormalizeProxyGeneration(status.Generation)
 				response.ProxySchemaVersion = status.SchemaVersion
-				response.ProxyCompatible = &compatible
+				response.ProxyCompatible = new(proxywire.IsProxyCompatible(status.Generation, status.SchemaVersion))
 				response.ProxyConfigHash = status.ConfigHash
 			}
 		}

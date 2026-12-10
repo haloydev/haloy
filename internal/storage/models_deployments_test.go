@@ -44,7 +44,7 @@ func TestDeployment_SaveGetAndImageRef(t *testing.T) {
 	deployment := Deployment{
 		ID:              "20260222010101",
 		AppName:         "app",
-		RawDeployConfig: mustJSON(t, config.DeployConfig{TargetConfig: config.TargetConfig{Name: "app"}}),
+		RawDeployConfig: mustJSON(t, config.DeployConfig{Name: "app"}),
 		DeployedImage:   mustJSON(t, img),
 	}
 
@@ -92,7 +92,7 @@ func TestDeployment_PruneOldDeployments(t *testing.T) {
 		if err := db.SaveDeployment(Deployment{
 			ID:              id,
 			AppName:         "app",
-			RawDeployConfig: mustJSON(t, config.DeployConfig{TargetConfig: config.TargetConfig{Name: "app"}}),
+			RawDeployConfig: mustJSON(t, config.DeployConfig{Name: "app"}),
 			DeployedImage:   mustJSON(t, config.Image{Repository: "nginx", Tag: id}),
 		}); err != nil {
 			t.Fatalf("SaveDeployment(%s) error = %v", id, err)
@@ -102,7 +102,7 @@ func TestDeployment_PruneOldDeployments(t *testing.T) {
 	if err := db.SaveDeployment(Deployment{
 		ID:              "20260222010199",
 		AppName:         "other-app",
-		RawDeployConfig: mustJSON(t, config.DeployConfig{TargetConfig: config.TargetConfig{Name: "other-app"}}),
+		RawDeployConfig: mustJSON(t, config.DeployConfig{Name: "other-app"}),
 		DeployedImage:   mustJSON(t, config.Image{Repository: "redis", Tag: "7"}),
 	}); err != nil {
 		t.Fatalf("SaveDeployment(other-app) error = %v", err)

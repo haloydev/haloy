@@ -121,7 +121,6 @@ func captureVersionOutput(t *testing.T, fn func()) (string, string) {
 }
 
 func TestPrintServerVersionUsesProductFirstOutput(t *testing.T) {
-	compatible := true
 	version := &apitypes.VersionResponse{
 		Version:                    "v1.2.3",
 		ProxyVersion:               "v1.2.1",
@@ -129,7 +128,7 @@ func TestPrintServerVersionUsesProductFirstOutput(t *testing.T) {
 		RequiredProxyGeneration:    1,
 		ProxySchemaVersion:         1,
 		RequiredProxySchemaVersion: 1,
-		ProxyCompatible:            &compatible,
+		ProxyCompatible:            new(true),
 	}
 
 	stdout, _ := captureVersionOutput(t, func() { printServerVersion(version, "", false) })
@@ -149,9 +148,8 @@ func TestPrintServerVersionUsesProductFirstOutput(t *testing.T) {
 }
 
 func TestPrintServerVersionWarnsWhenProxyIsIncompatible(t *testing.T) {
-	compatible := false
 	_, stderr := captureVersionOutput(t, func() {
-		printServerVersion(&apitypes.VersionResponse{Version: "v1", ProxyVersion: "v0", ProxyCompatible: &compatible}, "", false)
+		printServerVersion(&apitypes.VersionResponse{Version: "v1", ProxyVersion: "v0", ProxyCompatible: new(false)}, "", false)
 	})
 	if !strings.Contains(stderr, "haloy-proxy: incompatible") {
 		t.Fatalf("expected incompatibility warning, got:\n%s", stderr)

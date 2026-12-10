@@ -95,11 +95,9 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request, route *R
 
 	// Bidirectional copy between client and backend
 	var wg sync.WaitGroup
-	wg.Add(2)
 
 	// Client -> Backend
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		// First drain any buffered data from the hijacked connection
 		if clientBuf.Reader.Buffered() > 0 {
 			io.CopyN(backendConn, clientBuf, int64(clientBuf.Reader.Buffered()))
@@ -109,17 +107,16 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request, route *R
 		if tcpConn, ok := backendConn.(*net.TCPConn); ok {
 			tcpConn.CloseWrite()
 		}
-	}()
+	})
 
 	// Backend -> Client
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		io.Copy(clientConn, backendConn)
 		// Signal EOF to client
 		if tcpConn, ok := clientConn.(*net.TCPConn); ok {
 			tcpConn.CloseWrite()
 		}
-	}()
+	})
 
 	wg.Wait()
 }

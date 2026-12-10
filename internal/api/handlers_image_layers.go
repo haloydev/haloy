@@ -96,13 +96,11 @@ func (s *APIServer) handleLayerUpload() http.HandlerFunc {
 		body := http.MaxBytesReader(w, r.Body, maxLayerUploadBytes)
 		size, err := store.StoreLayer(digest, body)
 		if err != nil {
-			var maxBytesErr *http.MaxBytesError
-			switch {
-			case errors.Is(err, layerstore.ErrDigestMismatch):
+			if errors.Is(err, layerstore.ErrDigestMismatch) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
-			case errors.As(err, &maxBytesErr):
+			} else if maxBytesErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				http.Error(w, fmt.Sprintf("Layer exceeds maximum size of %d bytes", maxBytesErr.Limit), http.StatusRequestEntityTooLarge)
-			default:
+			} else {
 				http.Error(w, fmt.Sprintf("Failed to store layer: %v", err), http.StatusInternalServerError)
 			}
 			return

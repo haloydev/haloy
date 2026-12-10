@@ -104,17 +104,15 @@ func mergeLogChannels(ctx context.Context, channels []<-chan docker.LogLine) <-c
 
 	var wg sync.WaitGroup
 	for _, ch := range channels {
-		wg.Add(1)
-		go func(c <-chan docker.LogLine) {
-			defer wg.Done()
-			for line := range c {
+		wg.Go(func() {
+			for line := range ch {
 				select {
 				case <-ctx.Done():
 					return
 				case merged <- line:
 				}
 			}
-		}(ch)
+		})
 	}
 
 	go func() {

@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/subtle"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -72,8 +73,8 @@ func (s *APIServer) streamHeadersMiddleware(next http.Handler) http.Handler {
 
 func chain(middlewares ...func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return func(final http.Handler) http.Handler {
-		for i := len(middlewares) - 1; i >= 0; i-- {
-			final = middlewares[i](final)
+		for _, middleware := range slices.Backward(middlewares) {
+			final = middleware(final)
 		}
 		return final
 	}

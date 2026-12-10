@@ -450,8 +450,7 @@ func (s *APIServer) ensureDiskSpaceOrPruneLayers(ctx context.Context, check func
 		return nil
 	}
 
-	var diskErr *insufficientDiskSpaceError
-	if !errors.As(err, &diskErr) {
+	if _, ok := errors.AsType[*insufficientDiskSpaceError](err); !ok {
 		return err
 	}
 
@@ -470,8 +469,7 @@ func (s *APIServer) ensureDiskSpaceOrPruneLayers(ctx context.Context, check func
 }
 
 func writeImageHandlerError(w http.ResponseWriter, prefix string, err error) {
-	var diskErr *insufficientDiskSpaceError
-	if errors.As(err, &diskErr) {
+	if diskErr, ok := errors.AsType[*insufficientDiskSpaceError](err); ok {
 		http.Error(w, diskErr.Error(), http.StatusInsufficientStorage)
 		return
 	}

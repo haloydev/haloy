@@ -81,8 +81,8 @@ func TestRunCLICommandInDir_CapturesStderrTailOnExit(t *testing.T) {
 		t.Fatal("RunCLICommandInDir() expected error, got nil")
 	}
 
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) {
+	exitErr, ok := errors.AsType[*ExitError](err)
+	if !ok {
 		t.Fatalf("RunCLICommandInDir() error = %T, want *ExitError", err)
 	}
 	if exitErr.ExitCode != 7 {

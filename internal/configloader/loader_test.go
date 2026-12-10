@@ -15,21 +15,19 @@ func TestMergeToTarget(t *testing.T) {
 	defaultCount := 10
 
 	baseDeployConfig := config.DeployConfig{
-		TargetConfig: config.TargetConfig{
-			Name: "myapp",
-			Image: &config.Image{
-				Repository: "nginx",
-				Tag:        "1.20",
-			},
-			Server:          "default.haloy.dev",
-			HealthCheckPath: "/health",
-			Port:            "8080",
-			Replicas:        &defaultReplicas,
-			Network:         "bridge",
-			Volumes:         []string{"/host:/container"},
-			PreDeploy:       []string{"echo 'pre'"},
-			PostDeploy:      []string{"echo 'post'"},
+		Name: "myapp",
+		Image: &config.Image{
+			Repository: "nginx",
+			Tag:        "1.20",
 		},
+		Server:          "default.haloy.dev",
+		HealthCheckPath: "/health",
+		Port:            "8080",
+		Replicas:        &defaultReplicas,
+		Network:         "bridge",
+		Volumes:         []string{"/host:/container"},
+		PreDeploy:       []string{"echo 'pre'"},
+		PostDeploy:      []string{"echo 'post'"},
 	}
 
 	tests := []struct {
@@ -174,7 +172,7 @@ func TestMergeToTarget(t *testing.T) {
 			deployConfig: baseDeployConfig,
 			targetConfig: config.TargetConfig{
 				Env: []config.EnvVar{
-					{Name: "ENV", ValueSource: config.ValueSource{Value: "production"}},
+					{Name: "ENV", Value: "production"},
 				},
 			},
 			targetName:     "test-target",
@@ -244,16 +242,16 @@ func TestMergeToTarget(t *testing.T) {
 					},
 					Server: "default.haloy.dev",
 					Env: []config.EnvVar{ // Base Env (ORDER: A, B)
-						{Name: "VAR_A", ValueSource: config.ValueSource{Value: "base-value-A"}},
-						{Name: "VAR_B", ValueSource: config.ValueSource{Value: "base-value-B"}},
+						{Name: "VAR_A", Value: "base-value-A"},
+						{Name: "VAR_B", Value: "base-value-B"},
 					},
 				},
 			},
 			targetConfig: config.TargetConfig{
 				Server: "override.haloy.dev",
 				Env: []config.EnvVar{ // Target Env (ORDER: C, A)
-					{Name: "VAR_C", ValueSource: config.ValueSource{Value: "target-value-C"}}, // New
-					{Name: "VAR_A", ValueSource: config.ValueSource{Value: "target-value-A"}}, // Override
+					{Name: "VAR_C", Value: "target-value-C"}, // New
+					{Name: "VAR_A", Value: "target-value-A"}, // Override
 				},
 			},
 			targetName:     "test-target",
@@ -264,9 +262,9 @@ func TestMergeToTarget(t *testing.T) {
 				Tag:        "base-tag",
 			},
 			expectedEnv: []config.EnvVar{ // Expected Final Env (ORDER: A, B, C)
-				{Name: "VAR_A", ValueSource: config.ValueSource{Value: "target-value-A"}}, // Overridden, kept base position (1st)
-				{Name: "VAR_B", ValueSource: config.ValueSource{Value: "base-value-B"}},   // Inherited, kept base position (2nd)
-				{Name: "VAR_C", ValueSource: config.ValueSource{Value: "target-value-C"}}, // New, appended last (preserved target's internal order relative to other new items)
+				{Name: "VAR_A", Value: "target-value-A"}, // Overridden, kept base position (1st)
+				{Name: "VAR_B", Value: "base-value-B"},   // Inherited, kept base position (2nd)
+				{Name: "VAR_C", Value: "target-value-C"}, // New, appended last (preserved target's internal order relative to other new items)
 			},
 		},
 		{
@@ -280,15 +278,15 @@ func TestMergeToTarget(t *testing.T) {
 					},
 					Server: "default.haloy.dev",
 					Env: []config.EnvVar{
-						{Name: "VAR_A", ValueSource: config.ValueSource{Value: "base-value-A"}},
+						{Name: "VAR_A", Value: "base-value-A"},
 					},
 				},
 			},
 			targetConfig: config.TargetConfig{
 				Env: []config.EnvVar{
-					{Name: "VAR_C", ValueSource: config.ValueSource{Value: "target-value-C"}},
-					{Name: "VAR_B", ValueSource: config.ValueSource{Value: "target-value-B"}},
-					{Name: "VAR_D", ValueSource: config.ValueSource{Value: "target-value-D"}},
+					{Name: "VAR_C", Value: "target-value-C"},
+					{Name: "VAR_B", Value: "target-value-B"},
+					{Name: "VAR_D", Value: "target-value-D"},
 				},
 			},
 			targetName:     "test-target",
@@ -299,10 +297,10 @@ func TestMergeToTarget(t *testing.T) {
 				Tag:        "base-tag",
 			},
 			expectedEnv: []config.EnvVar{
-				{Name: "VAR_A", ValueSource: config.ValueSource{Value: "base-value-A"}},   // From base
-				{Name: "VAR_C", ValueSource: config.ValueSource{Value: "target-value-C"}}, // New, in target order
-				{Name: "VAR_B", ValueSource: config.ValueSource{Value: "target-value-B"}}, // New, in target order
-				{Name: "VAR_D", ValueSource: config.ValueSource{Value: "target-value-D"}}, // New, in target order
+				{Name: "VAR_A", Value: "base-value-A"},   // From base
+				{Name: "VAR_C", Value: "target-value-C"}, // New, in target order
+				{Name: "VAR_B", Value: "target-value-B"}, // New, in target order
+				{Name: "VAR_D", Value: "target-value-D"}, // New, in target order
 			},
 		},
 		{
@@ -849,14 +847,14 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 					Build:      new(true),
 				},
 				Env: []config.EnvVar{
-					{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "production"}, BuildArg: true},
-					{Name: "API_URL", ValueSource: config.ValueSource{Value: "https://api.example.com"}, BuildArg: true},
-					{Name: "RUNTIME_ONLY", ValueSource: config.ValueSource{Value: "secret"}},
+					{Name: "NODE_ENV", Value: "production", BuildArg: true},
+					{Name: "API_URL", Value: "https://api.example.com", BuildArg: true},
+					{Name: "RUNTIME_ONLY", Value: "secret"},
 				},
 			},
 			expectedBuildArgs: []config.BuildArg{
-				{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "production"}},
-				{Name: "API_URL", ValueSource: config.ValueSource{Value: "https://api.example.com"}},
+				{Name: "NODE_ENV", Value: "production"},
+				{Name: "API_URL", Value: "https://api.example.com"},
 			},
 		},
 		{
@@ -867,8 +865,8 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 					Build:      new(true),
 				},
 				Env: []config.EnvVar{
-					{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "production"}},
-					{Name: "API_URL", ValueSource: config.ValueSource{Value: "https://api.example.com"}},
+					{Name: "NODE_ENV", Value: "production"},
+					{Name: "API_URL", Value: "https://api.example.com"},
 				},
 			},
 			expectedBuildArgs: nil,
@@ -881,18 +879,18 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 					Build:      new(true),
 					BuildConfig: &config.BuildConfig{
 						Args: []config.BuildArg{
-							{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "development"}},
+							{Name: "NODE_ENV", Value: "development"},
 						},
 					},
 				},
 				Env: []config.EnvVar{
-					{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "production"}, BuildArg: true},
-					{Name: "API_URL", ValueSource: config.ValueSource{Value: "https://api.example.com"}, BuildArg: true},
+					{Name: "NODE_ENV", Value: "production", BuildArg: true},
+					{Name: "API_URL", Value: "https://api.example.com", BuildArg: true},
 				},
 			},
 			expectedBuildArgs: []config.BuildArg{
-				{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "development"}},            // Explicit takes precedence
-				{Name: "API_URL", ValueSource: config.ValueSource{Value: "https://api.example.com"}}, // Added from env
+				{Name: "NODE_ENV", Value: "development"},            // Explicit takes precedence
+				{Name: "API_URL", Value: "https://api.example.com"}, // Added from env
 			},
 		},
 		{
@@ -904,10 +902,8 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 				},
 				Env: []config.EnvVar{
 					{
-						Name: "DB_PASSWORD",
-						ValueSource: config.ValueSource{
-							From: &config.SourceReference{Secret: "db-password"},
-						},
+						Name:     "DB_PASSWORD",
+						From:     &config.SourceReference{Secret: "db-password"},
 						BuildArg: true,
 					},
 				},
@@ -915,9 +911,7 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 			expectedBuildArgs: []config.BuildArg{
 				{
 					Name: "DB_PASSWORD",
-					ValueSource: config.ValueSource{
-						From: &config.SourceReference{Secret: "db-password"},
-					},
+					From: &config.SourceReference{Secret: "db-password"},
 				},
 			},
 		},
@@ -929,7 +923,7 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 					Build:      new(false),
 				},
 				Env: []config.EnvVar{
-					{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "production"}, BuildArg: true},
+					{Name: "NODE_ENV", Value: "production", BuildArg: true},
 				},
 			},
 			expectedBuildArgs: nil,
@@ -939,7 +933,7 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 			targetConfig: config.TargetConfig{
 				Image: nil,
 				Env: []config.EnvVar{
-					{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "production"}, BuildArg: true},
+					{Name: "NODE_ENV", Value: "production", BuildArg: true},
 				},
 			},
 			expectedBuildArgs: nil,
@@ -953,11 +947,11 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 					BuildConfig: nil, // No build config initially
 				},
 				Env: []config.EnvVar{
-					{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "production"}, BuildArg: true},
+					{Name: "NODE_ENV", Value: "production", BuildArg: true},
 				},
 			},
 			expectedBuildArgs: []config.BuildArg{
-				{Name: "NODE_ENV", ValueSource: config.ValueSource{Value: "production"}},
+				{Name: "NODE_ENV", Value: "production"},
 			},
 		},
 	}
@@ -1007,17 +1001,15 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 func TestMergeToTargetWithBuildArgExpansion(t *testing.T) {
 	// Integration test to ensure build arg expansion happens during MergeToTarget
 	deployConfig := config.DeployConfig{
-		TargetConfig: config.TargetConfig{
-			Name: "myapp",
-			Image: &config.Image{
-				Repository: "myapp",
-				Build:      new(true),
-			},
-			Server: "test.haloy.dev",
-			Env: []config.EnvVar{
-				{Name: "SHARED_VAR", ValueSource: config.ValueSource{Value: "shared-value"}, BuildArg: true},
-				{Name: "RUNTIME_ONLY", ValueSource: config.ValueSource{Value: "runtime-value"}},
-			},
+		Name: "myapp",
+		Image: &config.Image{
+			Repository: "myapp",
+			Build:      new(true),
+		},
+		Server: "test.haloy.dev",
+		Env: []config.EnvVar{
+			{Name: "SHARED_VAR", Value: "shared-value", BuildArg: true},
+			{Name: "RUNTIME_ONLY", Value: "runtime-value"},
 		},
 	}
 
@@ -1051,11 +1043,9 @@ func TestMergeToTargetWithBuildArgExpansion(t *testing.T) {
 
 func TestImageShorthandShouldNotBuild(t *testing.T) {
 	deployConfig := config.DeployConfig{
-		TargetConfig: config.TargetConfig{
-			Name:   "myapp",
-			Image:  &config.Image{Repository: "myapp"},
-			Server: "test.haloy.dev",
-		},
+		Name:   "myapp",
+		Image:  &config.Image{Repository: "myapp"},
+		Server: "test.haloy.dev",
 	}
 
 	result, err := MergeToTarget(deployConfig, config.TargetConfig{}, "myapp", "yaml")
@@ -1070,10 +1060,8 @@ func TestImageShorthandShouldNotBuild(t *testing.T) {
 
 func TestOmittedImageFieldShouldBuild(t *testing.T) {
 	deployConfig := config.DeployConfig{
-		TargetConfig: config.TargetConfig{
-			Name:   "myapp",
-			Server: "test.haloy.dev",
-		},
+		Name:   "myapp",
+		Server: "test.haloy.dev",
 	}
 
 	result, err := MergeToTarget(deployConfig, config.TargetConfig{}, "myapp", "yaml")
@@ -1094,12 +1082,10 @@ func TestPresetImagesDefaultToPullIfMissing(t *testing.T) {
 	for _, preset := range []config.Preset{config.PresetDatabase, config.PresetService} {
 		t.Run(string(preset), func(t *testing.T) {
 			deployConfig := config.DeployConfig{
-				TargetConfig: config.TargetConfig{
-					Name:   "postgres",
-					Server: "test.haloy.dev",
-					Preset: preset,
-					Image:  &config.Image{Repository: "postgres", Tag: "18"},
-				},
+				Name:   "postgres",
+				Server: "test.haloy.dev",
+				Preset: preset,
+				Image:  &config.Image{Repository: "postgres", Tag: "18"},
 			}
 
 			result, err := MergeToTarget(deployConfig, config.TargetConfig{}, "postgres", "yaml")
@@ -1246,11 +1232,9 @@ func TestMergeToTarget_MinReadySeconds(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			deployConfig := config.DeployConfig{
-				TargetConfig: config.TargetConfig{
-					Name:            "myapp",
-					Server:          "test.haloy.dev",
-					MinReadySeconds: tt.base,
-				},
+				Name:            "myapp",
+				Server:          "test.haloy.dev",
+				MinReadySeconds: tt.base,
 			}
 			targetConfig := config.TargetConfig{
 				MinReadySeconds: tt.target,
@@ -1351,7 +1335,7 @@ func TestExtractTargetsRejectsRollingWithoutDomains(t *testing.T) {
 
 	t.Run("target with explicit rolling and no domains is rejected", func(t *testing.T) {
 		deployConfig := config.DeployConfig{
-			TargetConfig: config.TargetConfig{Name: "worker", Server: "test.haloy.dev", Image: image, DeploymentStrategy: config.DeploymentStrategyRolling},
+			Name: "worker", Server: "test.haloy.dev", Image: image, DeploymentStrategy: config.DeploymentStrategyRolling,
 		}
 		_, err := ExtractTargets(deployConfig, "yaml")
 		if err == nil {
@@ -1364,7 +1348,7 @@ func TestExtractTargetsRejectsRollingWithoutDomains(t *testing.T) {
 
 	t.Run("root rolling is rejected for a domainless target and names it", func(t *testing.T) {
 		deployConfig := config.DeployConfig{
-			TargetConfig: config.TargetConfig{Server: "test.haloy.dev", Image: image, DeploymentStrategy: config.DeploymentStrategyRolling},
+			Server: "test.haloy.dev", Image: image, DeploymentStrategy: config.DeploymentStrategyRolling,
 			Targets: map[string]*config.TargetConfig{
 				"web":    {Domains: []config.Domain{{Canonical: "app.example.com"}}},
 				"worker": {},
@@ -1381,7 +1365,7 @@ func TestExtractTargetsRejectsRollingWithoutDomains(t *testing.T) {
 
 	t.Run("root rolling with per-target replace passes", func(t *testing.T) {
 		deployConfig := config.DeployConfig{
-			TargetConfig: config.TargetConfig{Server: "test.haloy.dev", Image: image, DeploymentStrategy: config.DeploymentStrategyRolling},
+			Server: "test.haloy.dev", Image: image, DeploymentStrategy: config.DeploymentStrategyRolling,
 			Targets: map[string]*config.TargetConfig{
 				"web":    {Domains: []config.Domain{{Canonical: "app.example.com"}}},
 				"worker": {DeploymentStrategy: config.DeploymentStrategyReplace},
@@ -1439,7 +1423,7 @@ ports:
 
 	t.Run("targets inherit root ports", func(t *testing.T) {
 		deployConfig := config.DeployConfig{
-			TargetConfig: config.TargetConfig{Image: image, Ports: []string{"8890:8890"}},
+			Image: image, Ports: []string{"8890:8890"},
 			Targets: map[string]*config.TargetConfig{
 				"eu": {Server: "eu.haloy.dev"},
 				"us": {Server: "us.haloy.dev", Ports: []string{"9890:8890"}},
@@ -1459,11 +1443,9 @@ ports:
 
 	t.Run("root rolling is rejected for a target with ports", func(t *testing.T) {
 		deployConfig := config.DeployConfig{
-			TargetConfig: config.TargetConfig{
-				Name: "game", Server: "test.haloy.dev", Image: image, Domains: domains,
-				DeploymentStrategy: config.DeploymentStrategyRolling,
-				Ports:              []string{"27015:27015/udp"},
-			},
+			Name: "game", Server: "test.haloy.dev", Image: image, Domains: domains,
+			DeploymentStrategy: config.DeploymentStrategyRolling,
+			Ports:              []string{"27015:27015/udp"},
 		}
 		_, err := ExtractTargets(deployConfig, "yaml")
 		if err == nil || !strings.Contains(err.Error(), "cannot be used with ports") {
@@ -1509,8 +1491,8 @@ ports:
 	for _, tt := range conflictTests {
 		t.Run(tt.name, func(t *testing.T) {
 			deployConfig := config.DeployConfig{
-				TargetConfig: config.TargetConfig{Image: image},
-				Targets:      tt.targets,
+				Image:   image,
+				Targets: tt.targets,
 			}
 			_, err := ExtractTargets(deployConfig, "yaml")
 			if tt.wantErr == "" {

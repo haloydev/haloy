@@ -192,8 +192,8 @@ func TestBuildImage_BuildArgsArePassedWithoutLiteralQuotes(t *testing.T) {
 		Tag:        "latest",
 		BuildConfig: &config.BuildConfig{
 			Args: []config.BuildArg{
-				{Name: "VITE_POCKETBASE_URL", ValueSource: config.ValueSource{Value: "https://pb.example.com"}},
-				{Name: "LABEL", ValueSource: config.ValueSource{Value: "my value"}},
+				{Name: "VITE_POCKETBASE_URL", Value: "https://pb.example.com"},
+				{Name: "LABEL", Value: "my value"},
 				{Name: "ENV_ONLY"},
 			},
 		},

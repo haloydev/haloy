@@ -246,11 +246,9 @@ func runTunnel(ctx context.Context, targetConfig *config.TargetConfig, localPort
 
 			// Bidirectional copy
 			var wg sync.WaitGroup
-			wg.Add(2)
 
 			// Local -> Remote
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				io.Copy(remote, local)
 				if tc, ok := remote.(*tunnelConn); ok {
 					if tcpConn, ok := tc.closer.(*net.TCPConn); ok {
@@ -259,16 +257,15 @@ func runTunnel(ctx context.Context, targetConfig *config.TargetConfig, localPort
 				} else if tcpConn, ok := remote.(*net.TCPConn); ok {
 					tcpConn.CloseWrite()
 				}
-			}()
+			})
 
 			// Remote -> Local
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				io.Copy(local, remote)
 				if tcpConn, ok := local.(*net.TCPConn); ok {
 					tcpConn.CloseWrite()
 				}
-			}()
+			})
 
 			wg.Wait()
 		}(localConn)

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -121,10 +122,8 @@ func FilterGlobalUnicastIPs(ips []net.IP) []net.IP {
 // AnyIPMatch reports whether any IP in a equals any IP in b.
 func AnyIPMatch(a, b []net.IP) bool {
 	for _, ipA := range a {
-		for _, ipB := range b {
-			if ipA.Equal(ipB) {
-				return true
-			}
+		if slices.ContainsFunc(b, ipA.Equal) {
+			return true
 		}
 	}
 	return false

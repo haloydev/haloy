@@ -103,8 +103,7 @@ func NewRootCmd() *cobra.Command {
 func Execute() int {
 	rootCmd := NewRootCmd()
 	if err := rootCmd.Execute(); err != nil {
-		var prefixedErr *PrefixedError
-		if errors.As(err, &prefixedErr) {
+		if prefixedErr, ok := errors.AsType[*PrefixedError](err); ok {
 			pui := &ui.PrefixedUI{Prefix: prefixedErr.GetPrefix()}
 			pui.Error("%v", err)
 		} else {

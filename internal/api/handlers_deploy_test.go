@@ -151,11 +151,10 @@ func TestApplyServerRegistryAuth_DoesNotApplyToServerBuild(t *testing.T) {
 		return nil, nil
 	}
 
-	build := true
 	target := config.TargetConfig{
 		Image: &config.Image{
 			Repository: "my-app",
-			Build:      &build,
+			Build:      new(true),
 		},
 	}
 	if err := s.applyServerRegistryAuth(&target); err != nil {

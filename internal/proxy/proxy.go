@@ -601,8 +601,8 @@ func (p *Proxy) proxyToAPIBackend(w http.ResponseWriter, r *http.Request, startT
 // isDialError reports whether err came from dialing the backend, meaning no
 // part of the request was sent.
 func isDialError(err error) bool {
-	var opErr *net.OpError
-	return errors.As(err, &opErr) && opErr.Op == "dial"
+	opErr, ok := errors.AsType[*net.OpError](err)
+	return ok && opErr.Op == "dial"
 }
 
 // handleACMEChallenge forwards ACME challenges to the certificate manager's HTTP-01 server.

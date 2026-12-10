@@ -100,8 +100,8 @@ func TestTargetConfig_Validate_Comprehensive(t *testing.T) {
 				PostDeploy:      []string{"echo post"},
 				Env: []EnvVar{
 					{
-						Name:        "ENV_VAR",
-						ValueSource: ValueSource{Value: "value"},
+						Name:  "ENV_VAR",
+						Value: "value",
 					},
 				},
 				Domains: []Domain{
@@ -193,8 +193,8 @@ func TestTargetConfig_Validate_Comprehensive(t *testing.T) {
 				},
 				Env: []EnvVar{
 					{
-						Name:        "",
-						ValueSource: ValueSource{Value: "value"},
+						Name:  "",
+						Value: "value",
 					},
 				},
 			},

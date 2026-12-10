@@ -97,8 +97,7 @@ func (s *APIServer) handleTunnel() http.HandlerFunc {
 		started := time.Now()
 		target, err := s.tunnelResolver(r.Context(), appName, containerID, portOverride)
 		if err != nil {
-			var requestErr *tunnelRequestError
-			if errors.As(err, &requestErr) {
+			if requestErr, ok := errors.AsType[*tunnelRequestError](err); ok {
 				s.tunnelLogger().Warn("Tunnel target rejected",
 					"app", appName,
 					"source_ip", sourceIP,

@@ -16,11 +16,10 @@ func TestConfigSetAPIDomainNormalizesPreservesConfigAndRemovesOldCert(t *testing
 	t.Setenv(constants.EnvVarConfigDir, configDir)
 	t.Setenv(constants.EnvVarDataDir, dataDir)
 
-	enabled := false
 	existing := &config.HaloydConfig{
 		API: config.HaloydAPIConfig{Domain: "old.example.com"},
 		HealthMonitor: config.HealthMonitorConfig{
-			Enabled:  &enabled,
+			Enabled:  new(false),
 			Interval: "30s",
 			Fall:     5,
 			Rise:     4,
@@ -53,7 +52,7 @@ func TestConfigSetAPIDomainNormalizesPreservesConfigAndRemovesOldCert(t *testing
 	if loaded.API.Domain != "api.example.com" {
 		t.Fatalf("API.Domain = %q, want %q", loaded.API.Domain, "api.example.com")
 	}
-	if loaded.HealthMonitor.Enabled == nil || *loaded.HealthMonitor.Enabled != enabled ||
+	if loaded.HealthMonitor.Enabled == nil || *loaded.HealthMonitor.Enabled ||
 		loaded.HealthMonitor.Interval != "30s" ||
 		loaded.HealthMonitor.Fall != 5 ||
 		loaded.HealthMonitor.Rise != 4 ||
