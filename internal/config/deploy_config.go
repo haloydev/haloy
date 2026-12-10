@@ -12,7 +12,7 @@ import (
 
 type DeployConfig struct {
 	Images           map[string]*Image `json:"images,omitempty" yaml:"images,omitempty" toml:"images,omitempty"`
-	TargetConfig     `mapstructure:",squash" json:",inline" yaml:",inline" toml:",inline"`
+	TargetConfig     `mapstructure:",squash" yaml:",inline" toml:",inline"`
 	Targets          map[string]*TargetConfig `json:"targets,omitempty" yaml:"targets,omitempty" toml:"targets,omitempty"`
 	SecretProviders  *SecretProviders         `json:"secretProviders,omitempty" yaml:"secret_providers,omitempty" toml:"secret_providers,omitempty"`
 	GlobalPreDeploy  []string                 `json:"globalPreDeploy,omitempty" yaml:"global_pre_deploy,omitempty" toml:"global_pre_deploy,omitempty"`
@@ -95,7 +95,7 @@ func (d *Domain) Validate() error {
 
 type EnvVar struct {
 	Name        string `json:"name" yaml:"name" toml:"name"`
-	ValueSource `mapstructure:",squash" json:",inline" yaml:",inline" toml:",inline"`
+	ValueSource `mapstructure:",squash" yaml:",inline" toml:",inline"`
 	// BuildArg indicates this environment variable should also be included as a build argument.
 	BuildArg bool `json:"buildArg,omitempty" yaml:"build_arg,omitempty" toml:"build_arg,omitempty"`
 }

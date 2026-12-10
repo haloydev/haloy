@@ -289,7 +289,7 @@ type BuildConfig struct {
 
 type BuildArg struct {
 	Name        string `json:"name" yaml:"name" toml:"name"`
-	ValueSource `mapstructure:",squash" json:",inline" yaml:",inline" toml:",inline"`
+	ValueSource `mapstructure:",squash" yaml:",inline" toml:",inline"`
 }
 
 func (ba *BuildArg) Validate(format string) error {
