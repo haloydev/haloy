@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"io"
 	"log/slog"
 	"os"
 )
@@ -27,15 +28,14 @@ const (
 
 // NewLogger creates a new slog.Logger with optional streaming
 func NewLogger(level slog.Level, publisher StreamPublisher) *slog.Logger {
-	// Create base handler (console output)
-	opts := &slog.HandlerOptions{Level: level}
-	baseHandler := slog.NewTextHandler(os.Stdout, opts)
+	return newLoggerWithWriter(os.Stdout, level, publisher)
+}
 
+func newLoggerWithWriter(w io.Writer, level slog.Level, publisher StreamPublisher) *slog.Logger {
+	baseHandler := slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})
 	if publisher != nil {
-		handler := NewStreamHandler(publisher, baseHandler)
-		return slog.New(handler)
+		return slog.New(slog.NewMultiHandler(baseHandler, NewStreamHandler(publisher, level)))
 	}
-
 	return slog.New(baseHandler)
 }
 

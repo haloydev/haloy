@@ -275,19 +275,18 @@ func (lb *LogBroker) generateSubscriberID() string {
 	return fmt.Sprintf("general_%d", id)
 }
 
-// StreamHandler wraps another slog.Handler and publishes logs to streams
+// StreamHandler is a slog.Handler that publishes log records to a StreamPublisher.
 type StreamHandler struct {
 	publisher       StreamPublisher
-	next            slog.Handler
+	level           slog.Leveler
 	persistentAttrs []slog.Attr
 }
 
-// NewStreamHandler creates a new streaming handler
-func NewStreamHandler(publisher StreamPublisher, next slog.Handler) slog.Handler {
+// NewStreamHandler creates a new streaming handler at the given minimum level.
+func NewStreamHandler(publisher StreamPublisher, level slog.Leveler) slog.Handler {
 	return &StreamHandler{
-		publisher:       publisher,
-		next:            next,
-		persistentAttrs: []slog.Attr{},
+		publisher: publisher,
+		level:     level,
 	}
 }
 
@@ -380,10 +379,6 @@ func (sh *StreamHandler) Handle(ctx context.Context, rec slog.Record) error {
 		sh.publisher.Publish(entry)
 	}
 
-	// Pass to next handler (console output)
-	if sh.next != nil {
-		return sh.next.Handle(ctx, rec)
-	}
 	return nil
 }
 
@@ -394,37 +389,27 @@ func (sh *StreamHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	copy(newAttrs, sh.persistentAttrs)
 	copy(newAttrs[len(sh.persistentAttrs):], attrs)
 
-	newHandler := &StreamHandler{
+	return &StreamHandler{
 		publisher:       sh.publisher,
+		level:           sh.level,
 		persistentAttrs: newAttrs,
 	}
-
-	// Also call WithAttrs on the next handler
-	if sh.next != nil {
-		newHandler.next = sh.next.WithAttrs(attrs)
-	}
-
-	return newHandler
 }
 
-// Enabled delegates to the next handler
-func (sh *StreamHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	if sh.next != nil {
-		return sh.next.Enabled(ctx, level)
+// Enabled reports whether the handler handles records at the given level.
+func (sh *StreamHandler) Enabled(_ context.Context, level slog.Level) bool {
+	minLevel := slog.LevelInfo
+	if sh.level != nil {
+		minLevel = sh.level.Level()
 	}
-	return true
+	return level >= minLevel
 }
 
 // WithGroup creates a new handler with a group
-func (sh *StreamHandler) WithGroup(name string) slog.Handler {
-	newHandler := &StreamHandler{
+func (sh *StreamHandler) WithGroup(_ string) slog.Handler {
+	return &StreamHandler{
 		publisher:       sh.publisher,
+		level:           sh.level,
 		persistentAttrs: sh.persistentAttrs, // Keep persistent attrs through groups
 	}
-
-	if sh.next != nil {
-		newHandler.next = sh.next.WithGroup(name)
-	}
-
-	return newHandler
 }
