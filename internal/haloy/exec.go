@@ -125,8 +125,8 @@ func execInApp(ctx context.Context, targetConfig *config.TargetConfig, targetSer
 	}
 
 	path := fmt.Sprintf("exec/%s", appName)
-	var response apitypes.ExecResponse
-	if err := api.Post(ctx, path, execReq, &response); err != nil {
+	response, err := api.PostJSON[apitypes.ExecResponse](ctx, path, execReq)
+	if err != nil {
 		return &PrefixedError{Err: fmt.Errorf("failed to execute command: %w", err), Prefix: prefix}
 	}
 

@@ -230,8 +230,8 @@ func RollbackTargetsCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 
 func getRollbackTargets(ctx context.Context, api *apiclient.APIClient, appName string) (*apitypes.RollbackTargetsResponse, error) {
 	path := fmt.Sprintf("rollback/%s", appName)
-	var response apitypes.RollbackTargetsResponse
-	if err := api.Get(ctx, path, &response); err != nil {
+	response, err := api.GetJSON[apitypes.RollbackTargetsResponse](ctx, path)
+	if err != nil {
 		return nil, err
 	}
 	return &response, nil

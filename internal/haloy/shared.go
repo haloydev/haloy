@@ -43,8 +43,7 @@ func checkServerAuth(ctx context.Context, server string, targetConfig *config.Ta
 		return fmt.Errorf("server %s: unable to create API client: %w", server, err)
 	}
 
-	var version apitypes.VersionResponse
-	if err := api.Get(ctx, "version", &version); err != nil {
+	if _, err := api.GetJSON[apitypes.VersionResponse](ctx, "version"); err != nil {
 		return fmt.Errorf("server %s: authentication check failed: %w", server, err)
 	}
 

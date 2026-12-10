@@ -108,8 +108,8 @@ func pruneImagesForTarget(ctx context.Context, target config.TargetConfig, keep 
 		Keep:    keep,
 		Apply:   apply,
 	}
-	var resp apitypes.ImagePruneResponse
-	if err := api.Post(ctx, "images/prune", req, &resp); err != nil {
+	resp, err := api.PostJSON[apitypes.ImagePruneResponse](ctx, "images/prune", req)
+	if err != nil {
 		return nil, fmt.Errorf("failed to prune images: %w", err)
 	}
 
@@ -213,8 +213,7 @@ func isLocalDockerDiskFullError(err error) bool {
 	}
 
 	msg := strings.ToLower(err.Error())
-	var exitErr *cmdexec.ExitError
-	if errors.As(err, &exitErr) {
+	if exitErr, ok := errors.AsType[*cmdexec.ExitError](err); ok {
 		msg += "\n" + strings.ToLower(exitErr.StderrTail)
 	}
 	return strings.Contains(msg, "no space left on device") ||

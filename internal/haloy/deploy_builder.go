@@ -196,8 +196,8 @@ func saveImageTar(ctx context.Context, imageRef, tarPath string) error {
 
 // getServerCapabilities returns the server capability set. It falls back to no capabilities on error.
 func getServerCapabilities(ctx context.Context, api *apiclient.APIClient) map[string]struct{} {
-	var version apitypes.VersionResponse
-	if err := api.Get(ctx, "version", &version); err != nil {
+	version, err := api.GetJSON[apitypes.VersionResponse](ctx, "version")
+	if err != nil {
 		return nil
 	}
 
@@ -236,8 +236,8 @@ func uploadImageLayered(ctx context.Context, api *apiclient.APIClient, imageRef,
 
 	// Check which layers the server already has
 	checkReq := apitypes.LayerCheckRequest{Digests: digests}
-	var checkResp apitypes.LayerCheckResponse
-	if err := api.Post(ctx, "images/layers/check", checkReq, &checkResp); err != nil {
+	checkResp, err := api.PostJSON[apitypes.LayerCheckResponse](ctx, "images/layers/check", checkReq)
+	if err != nil {
 		return fmt.Errorf("failed to check layers: %w", err)
 	}
 
@@ -328,8 +328,7 @@ func uploadImageLayered(ctx context.Context, api *apiclient.APIClient, imageRef,
 		Manifest: manifest,
 	}
 
-	var assembleResp apitypes.ImageAssembleResponse
-	if err := api.Post(ctx, "images/layers/assemble", assembleReq, &assembleResp); err != nil {
+	if _, err := api.PostJSON[apitypes.ImageAssembleResponse](ctx, "images/layers/assemble", assembleReq); err != nil {
 		return fmt.Errorf("failed to assemble image: %w", err)
 	}
 
@@ -352,8 +351,8 @@ func reportLayeredUploadDiskSpace(ctx context.Context, api *apiclient.APIClient,
 }
 
 func reportImageDiskSpace(ctx context.Context, api *apiclient.APIClient, req apitypes.ImageDiskSpaceCheckRequest) error {
-	var resp apitypes.ImageDiskSpaceCheckResponse
-	if err := api.Post(ctx, "images/disk-space-check", req, &resp); err != nil {
+	resp, err := api.PostJSON[apitypes.ImageDiskSpaceCheckResponse](ctx, "images/disk-space-check", req)
+	if err != nil {
 		return fmt.Errorf("failed to check server disk space: %w", err)
 	}
 
@@ -462,8 +461,7 @@ func uploadLayerWithRetry(ctx context.Context, api *apiclient.APIClient, tarPath
 
 		// 4xx responses (bad digest, oversized layer) are deterministic; retrying
 		// re-uploads the whole layer for the same rejection.
-		var statusErr *layerUploadStatusError
-		if errors.As(lastErr, &statusErr) && statusErr.statusCode >= 400 && statusErr.statusCode < 500 {
+		if statusErr, ok := errors.AsType[*layerUploadStatusError](lastErr); ok && statusErr.statusCode >= 400 && statusErr.statusCode < 500 {
 			return lastErr
 		}
 	}

@@ -78,8 +78,8 @@ func getAppStatus(ctx context.Context, targetConfig *config.TargetConfig, target
 		return &PrefixedError{Err: fmt.Errorf("unable to create API client: %w", err), Prefix: prefix}
 	}
 	path := fmt.Sprintf("status/%s", appName)
-	var response apitypes.AppStatusResponse
-	if err := api.Get(ctx, path, &response); err != nil {
+	response, err := api.GetJSON[apitypes.AppStatusResponse](ctx, path)
+	if err != nil {
 
 		// Handle 404 specifically - app not deployed/running
 		if errors.Is(err, apiclient.ErrNotFound) {

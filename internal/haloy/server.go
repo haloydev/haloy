@@ -347,8 +347,8 @@ func getServerVersion(ctx context.Context, targetConfig *config.TargetConfig, ta
 		return nil, &PrefixedError{Err: fmt.Errorf("unable to create API client: %w", err), Prefix: prefix}
 	}
 
-	var response apitypes.VersionResponse
-	if err := api.Get(ctx, "version", &response); err != nil {
+	response, err := api.GetJSON[apitypes.VersionResponse](ctx, "version")
+	if err != nil {
 		return nil, &PrefixedError{Err: fmt.Errorf("failed to get version from API: %w", err), Prefix: prefix}
 	}
 	return &response, nil

@@ -184,6 +184,21 @@ func (c *APIClient) Post(ctx context.Context, path string, request, response any
 	return nil
 }
 
+// GetJSON sends a GET request and decodes the JSON response into a new Resp value.
+func (c *APIClient) GetJSON[Resp any](ctx context.Context, path string) (Resp, error) {
+	var resp Resp
+	err := c.Get(ctx, path, &resp)
+	return resp, err
+}
+
+// PostJSON sends a JSON POST request and decodes the JSON response into a new Resp value.
+// Resp is listed first so callers only specify the response type while Req is inferred.
+func (c *APIClient) PostJSON[Resp, Req any](ctx context.Context, path string, request Req) (Resp, error) {
+	var resp Resp
+	err := c.Post(ctx, path, request, &resp)
+	return resp, err
+}
+
 // PostFile uploads a file using multipart form data.
 // The multipart body is streamed from disk so large files are never buffered in memory.
 func (c *APIClient) PostFile(ctx context.Context, path, fieldName, filePath string) error {

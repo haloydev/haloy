@@ -3,6 +3,7 @@ package apiclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -145,5 +146,56 @@ func TestStreamReturnsStatusForNonOKStatusWithoutBody(t *testing.T) {
 	want := "stream returned status 418"
 	if err.Error() != want {
 		t.Fatalf("Stream() error = %q, want %q", err.Error(), want)
+	}
+}
+
+func TestGetJSONAndPostJSON(t *testing.T) {
+	type pingReq struct {
+		Name string `json:"name"`
+	}
+	type pingResp struct {
+		Greeting string `json:"greeting"`
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+		case "/v1/ping":
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(pingResp{Greeting: "hello"})
+				return
+			}
+			var req pingReq
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(pingResp{Greeting: "hi " + req.Name})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := New(srv.URL, "secret")
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	gotGet, err := client.GetJSON[pingResp](t.Context(), "ping")
+	if err != nil {
+		t.Fatalf("GetJSON() error = %v", err)
+	}
+	if gotGet.Greeting != "hello" {
+		t.Fatalf("GetJSON() = %+v, want hello", gotGet)
+	}
+
+	gotPost, err := client.PostJSON[pingResp](t.Context(), "ping", pingReq{Name: "haloy"})
+	if err != nil {
+		t.Fatalf("PostJSON() error = %v", err)
+	}
+	if gotPost.Greeting != "hi haloy" {
+		t.Fatalf("PostJSON() = %+v, want hi haloy", gotPost)
 	}
 }

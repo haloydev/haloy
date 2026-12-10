@@ -298,8 +298,8 @@ func registryLogin(ctx context.Context, targetConfig *config.TargetConfig, serve
 		return nil, err
 	}
 
-	var response apitypes.RegistryEntry
-	if err := api.Post(ctx, "registries/login", request, &response); err != nil {
+	response, err := api.PostJSON[apitypes.RegistryEntry](ctx, "registries/login", request)
+	if err != nil {
 		return nil, fmt.Errorf("failed to store registry credentials: %w", err)
 	}
 	return &response, nil
@@ -323,8 +323,8 @@ func registryList(ctx context.Context, targetConfig *config.TargetConfig, server
 		return nil, err
 	}
 
-	var response apitypes.RegistriesResponse
-	if err := api.Get(ctx, "registries", &response); err != nil {
+	response, err := api.GetJSON[apitypes.RegistriesResponse](ctx, "registries")
+	if err != nil {
 		return nil, fmt.Errorf("failed to list registry credentials: %w", err)
 	}
 	return &response, nil
