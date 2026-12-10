@@ -16,25 +16,27 @@ type HTTPChecker struct {
 
 // NewHTTPChecker creates a new HTTP health checker with the given timeout.
 func NewHTTPChecker(timeout time.Duration) *HTTPChecker {
-	return &HTTPChecker{
-		client: &http.Client{
-			Timeout: timeout,
-			Transport: &http.Transport{
-				DialContext: (&net.Dialer{
-					Timeout: timeout,
-				}).DialContext,
-				DisableKeepAlives:     true, // Don't reuse connections for health checks
-				MaxIdleConns:          0,
-				IdleConnTimeout:       0,
-				TLSHandshakeTimeout:   timeout,
-				ResponseHeaderTimeout: timeout,
-			},
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				// Don't follow redirects for health checks
-				return http.ErrUseLastResponse
-			},
+	return newHTTPCheckerWithClient(&http.Client{
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout: timeout,
+			}).DialContext,
+			DisableKeepAlives:     true, // Don't reuse connections for health checks
+			MaxIdleConns:          0,
+			IdleConnTimeout:       0,
+			TLSHandshakeTimeout:   timeout,
+			ResponseHeaderTimeout: timeout,
 		},
+	}, timeout)
+}
+
+func newHTTPCheckerWithClient(client *http.Client, timeout time.Duration) *HTTPChecker {
+	client.Timeout = timeout
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		// Don't follow redirects for health checks
+		return http.ErrUseLastResponse
 	}
+	return &HTTPChecker{client: client}
 }
 
 // Check performs a health check on the given target.
@@ -174,12 +176,10 @@ func (c *HTTPChecker) CheckAll(ctx context.Context, targets []Target, maxConcurr
 		case sem <- struct{}{}:
 		}
 
-		wg.Add(1)
-		go func(idx int, t Target) {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-sem }()
-			results[idx] = c.Check(ctx, t)
-		}(i, target)
+			results[i] = c.Check(ctx, target)
+		})
 	}
 
 	wg.Wait()

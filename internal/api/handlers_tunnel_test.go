@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +63,10 @@ func TestTunnelHandlerProxiesBytes(t *testing.T) {
 	}
 	s.tunnelDialer = func(context.Context, string, string) (net.Conn, error) {
 		handlerSide, backendSide := net.Pipe()
+		t.Cleanup(func() {
+			_ = handlerSide.Close()
+			_ = backendSide.Close()
+		})
 		go func() {
 			defer backendSide.Close()
 			_, _ = io.Copy(backendSide, backendSide)
@@ -138,6 +145,24 @@ func TestTunnelTrackerForceClosesActiveHandler(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("backend connection remained open after tracker shutdown")
 	}
+
+	assertNoPackageGoroutineLeaks(t, "github.com/haloydev/haloy/internal/api")
+}
+
+func assertNoPackageGoroutineLeaks(t *testing.T, pkgPath string) {
+	t.Helper()
+	prof := pprof.Lookup("goroutineleak")
+	if prof == nil {
+		t.Fatal("goroutineleak profile unavailable")
+	}
+	runtime.GC()
+	var buf bytes.Buffer
+	if err := prof.WriteTo(&buf, 1); err != nil {
+		t.Fatalf("goroutineleak WriteTo() error = %v", err)
+	}
+	if strings.Contains(buf.String(), pkgPath) {
+		t.Fatalf("detected leaked goroutine in %s:\n%s", pkgPath, buf.String())
+	}
 }
 
 func TestTunnelContainerIPUsesDefaultOrSingleCustomNetwork(t *testing.T) {
@@ -168,16 +193,14 @@ func TestSelectTunnelContainerRejectsAmbiguousPrefix(t *testing.T) {
 		{ID: "abc222"},
 	}
 	_, err := selectTunnelContainer(containers, "abc")
-	var requestErr *tunnelRequestError
-	if !errors.As(err, &requestErr) || requestErr.status != http.StatusConflict {
+	if requestErr, ok := errors.AsType[*tunnelRequestError](err); !ok || requestErr.status != http.StatusConflict {
 		t.Fatalf("selectTunnelContainer() error = %v, want 409 conflict", err)
 	}
 }
 
 func TestSelectTunnelPortRejectsHostNetworkOverrideByDefault(t *testing.T) {
 	_, err := selectTunnelPort("5432", "6432", true, false)
-	var requestErr *tunnelRequestError
-	if !errors.As(err, &requestErr) || requestErr.status != http.StatusForbidden {
+	if requestErr, ok := errors.AsType[*tunnelRequestError](err); !ok || requestErr.status != http.StatusForbidden {
 		t.Fatalf("selectTunnelPort() error = %v, want 403 forbidden", err)
 	}
 

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
+	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -193,11 +196,28 @@ func TestShutdown_ForceClosesWebSocketTunnels(t *testing.T) {
 	rest := make([]byte, 256)
 	for {
 		if _, err := clientConn.Read(rest); err != nil {
-			var netErr net.Error
-			if errors.As(err, &netErr) && netErr.Timeout() {
+			if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
 				t.Error("client connection still open after Shutdown()")
 			}
 			break
 		}
+	}
+
+	assertNoPackageGoroutineLeaks(t, "github.com/haloydev/haloy/internal/proxy")
+}
+
+func assertNoPackageGoroutineLeaks(t *testing.T, pkgPath string) {
+	t.Helper()
+	prof := pprof.Lookup("goroutineleak")
+	if prof == nil {
+		t.Fatal("goroutineleak profile unavailable")
+	}
+	runtime.GC()
+	var buf bytes.Buffer
+	if err := prof.WriteTo(&buf, 1); err != nil {
+		t.Fatalf("goroutineleak WriteTo() error = %v", err)
+	}
+	if strings.Contains(buf.String(), pkgPath) {
+		t.Fatalf("detected leaked goroutine in %s:\n%s", pkgPath, buf.String())
 	}
 }

@@ -8,8 +8,22 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func newTestHTTPChecker(t *testing.T, timeout time.Duration, handler http.HandlerFunc) (*HTTPChecker, Target, func()) {
+	t.Helper()
+	server := httptest.NewTestServer(t, handler)
+	checker := newHTTPCheckerWithClient(server.Client(), timeout)
+	target := Target{
+		ID:              "test",
+		IP:              "example.com",
+		Port:            "80",
+		HealthCheckPath: "/health",
+	}
+	return checker, target, server.Close
+}
 
 func TestNewHTTPChecker(t *testing.T) {
 	checker := NewHTTPChecker(5 * time.Second)
@@ -22,29 +36,18 @@ func TestNewHTTPChecker(t *testing.T) {
 }
 
 func TestHTTPChecker_Check_Healthy(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	checker, target, closeServer := newTestHTTPChecker(t, 5*time.Second, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/health" {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	})
+	defer closeServer()
 
-	// Parse server URL to get host and port
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
-	host, port := parts[0], parts[1]
+	target.ID = "test-container"
+	target.AppName = "testapp"
 
-	checker := NewHTTPChecker(5 * time.Second)
-	target := Target{
-		ID:              "test-container",
-		AppName:         "testapp",
-		IP:              host,
-		Port:            port,
-		HealthCheckPath: "/health",
-	}
-
-	result := checker.Check(context.Background(), target)
+	result := checker.Check(t.Context(), target)
 
 	if !result.Healthy {
 		t.Errorf("Check returned unhealthy, want healthy: %v", result.Err)
@@ -74,23 +77,12 @@ func TestHTTPChecker_Check_Unhealthy_StatusCode(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			checker, target, closeServer := newTestHTTPChecker(t, 5*time.Second, func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tt.statusCode)
-			}))
-			defer server.Close()
+			})
+			defer closeServer()
 
-			addr := strings.TrimPrefix(server.URL, "http://")
-			parts := strings.Split(addr, ":")
-
-			checker := NewHTTPChecker(5 * time.Second)
-			target := Target{
-				ID:              "test",
-				IP:              parts[0],
-				Port:            parts[1],
-				HealthCheckPath: "/health",
-			}
-
-			result := checker.Check(context.Background(), target)
+			result := checker.Check(t.Context(), target)
 
 			if result.Healthy == tt.wantErr {
 				t.Errorf("Check healthy = %v, wantErr = %v", result.Healthy, tt.wantErr)
@@ -108,7 +100,7 @@ func TestHTTPChecker_Check_ConnectionRefused(t *testing.T) {
 		HealthCheckPath: "/health",
 	}
 
-	result := checker.Check(context.Background(), target)
+	result := checker.Check(t.Context(), target)
 
 	if result.Healthy {
 		t.Error("Check returned healthy for unreachable server")
@@ -119,68 +111,56 @@ func TestHTTPChecker_Check_ConnectionRefused(t *testing.T) {
 }
 
 func TestHTTPChecker_Check_Timeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(300 * time.Millisecond)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		checker, target, closeServer := newTestHTTPChecker(t, 100*time.Millisecond, func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(300 * time.Millisecond):
+				w.WriteHeader(http.StatusOK)
+			case <-r.Context().Done():
+			}
+		})
+		defer closeServer()
 
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
+		result := checker.Check(t.Context(), target)
 
-	checker := NewHTTPChecker(100 * time.Millisecond)
-	target := Target{
-		ID:              "test",
-		IP:              parts[0],
-		Port:            parts[1],
-		HealthCheckPath: "/health",
-	}
-
-	result := checker.Check(context.Background(), target)
-
-	if result.Healthy {
-		t.Error("Check returned healthy for slow server")
-	}
-	if result.Err == nil {
-		t.Error("Check should return error for timeout")
-	}
-	if !strings.Contains(result.Err.Error(), "request failed") {
-		t.Errorf("timeout error = %v, expected wrapped request failure", result.Err)
-	}
+		if result.Healthy {
+			t.Error("Check returned healthy for slow server")
+		}
+		if result.Err == nil {
+			t.Error("Check should return error for timeout")
+		}
+		if !strings.Contains(result.Err.Error(), "request failed") {
+			t.Errorf("timeout error = %v, expected wrapped request failure", result.Err)
+		}
+	})
 }
 
 func TestHTTPChecker_Check_ContextCanceled(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(500 * time.Millisecond)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		checker, target, closeServer := newTestHTTPChecker(t, 10*time.Second, func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(500 * time.Millisecond):
+				w.WriteHeader(http.StatusOK)
+			case <-r.Context().Done():
+			}
+		})
+		defer closeServer()
 
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel() // Cancel immediately
 
-	checker := NewHTTPChecker(10 * time.Second)
-	target := Target{
-		ID:              "test",
-		IP:              parts[0],
-		Port:            parts[1],
-		HealthCheckPath: "/health",
-	}
+		result := checker.Check(ctx, target)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Cancel immediately
-
-	result := checker.Check(ctx, target)
-
-	if result.Healthy {
-		t.Error("Check returned healthy for canceled context")
-	}
-	if result.Err == nil {
-		t.Fatal("Check should return error for canceled context")
-	}
-	if !errors.Is(result.Err, context.Canceled) {
-		t.Errorf("Check error = %v, expected context canceled", result.Err)
-	}
+		if result.Healthy {
+			t.Error("Check returned healthy for canceled context")
+		}
+		if result.Err == nil {
+			t.Fatal("Check should return error for canceled context")
+		}
+		if !errors.Is(result.Err, context.Canceled) {
+			t.Errorf("Check error = %v, expected context canceled", result.Err)
+		}
+	})
 }
 
 func TestDefaultRetryConfig(t *testing.T) {
@@ -198,199 +178,161 @@ func TestDefaultRetryConfig(t *testing.T) {
 }
 
 func TestHTTPChecker_CheckWithRetry_ImmediateSuccess(t *testing.T) {
-	var callCount int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&callCount, 1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		var callCount atomic.Int32
+		checker, target, closeServer := newTestHTTPChecker(t, 5*time.Second, func(w http.ResponseWriter, r *http.Request) {
+			callCount.Add(1)
+			w.WriteHeader(http.StatusOK)
+		})
+		defer closeServer()
 
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
+		retryConfig := RetryConfig{
+			MaxRetries:     3,
+			InitialBackoff: 10 * time.Millisecond,
+			MaxBackoff:     100 * time.Millisecond,
+		}
 
-	checker := NewHTTPChecker(5 * time.Second)
-	target := Target{
-		ID:              "test",
-		IP:              parts[0],
-		Port:            parts[1],
-		HealthCheckPath: "/health",
-	}
+		result := checker.CheckWithRetry(t.Context(), target, retryConfig, nil)
 
-	retryConfig := RetryConfig{
-		MaxRetries:     3,
-		InitialBackoff: 10 * time.Millisecond,
-		MaxBackoff:     100 * time.Millisecond,
-	}
-
-	result := checker.CheckWithRetry(context.Background(), target, retryConfig, nil)
-
-	if !result.Healthy {
-		t.Errorf("CheckWithRetry returned unhealthy: %v", result.Err)
-	}
-	if atomic.LoadInt32(&callCount) != 1 {
-		t.Errorf("Server called %d times, want 1", callCount)
-	}
+		if !result.Healthy {
+			t.Errorf("CheckWithRetry returned unhealthy: %v", result.Err)
+		}
+		if callCount.Load() != 1 {
+			t.Errorf("Server called %d times, want 1", callCount.Load())
+		}
+	})
 }
 
 func TestHTTPChecker_CheckWithRetry_SuccessAfterRetries(t *testing.T) {
-	var callCount int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		count := atomic.AddInt32(&callCount, 1)
-		if count < 3 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		var callCount atomic.Int32
+		checker, target, closeServer := newTestHTTPChecker(t, 5*time.Second, func(w http.ResponseWriter, r *http.Request) {
+			count := callCount.Add(1)
+			if count < 3 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})
+		defer closeServer()
+
+		retryConfig := RetryConfig{
+			MaxRetries:     5,
+			InitialBackoff: 10 * time.Millisecond,
+			MaxBackoff:     50 * time.Millisecond,
 		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
 
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
+		var retryAttempts int
+		result := checker.CheckWithRetry(t.Context(), target, retryConfig, func(attempt int, backoff time.Duration) {
+			retryAttempts++
+		})
 
-	checker := NewHTTPChecker(5 * time.Second)
-	target := Target{
-		ID:              "test",
-		IP:              parts[0],
-		Port:            parts[1],
-		HealthCheckPath: "/health",
-	}
-
-	retryConfig := RetryConfig{
-		MaxRetries:     5,
-		InitialBackoff: 10 * time.Millisecond,
-		MaxBackoff:     50 * time.Millisecond,
-	}
-
-	var retryAttempts int
-	result := checker.CheckWithRetry(context.Background(), target, retryConfig, func(attempt int, backoff time.Duration) {
-		retryAttempts++
+		if !result.Healthy {
+			t.Errorf("CheckWithRetry returned unhealthy: %v", result.Err)
+		}
+		if callCount.Load() != 3 {
+			t.Errorf("Server called %d times, want 3", callCount.Load())
+		}
+		if retryAttempts != 2 {
+			t.Errorf("Retry callback called %d times, want 2", retryAttempts)
+		}
 	})
-
-	if !result.Healthy {
-		t.Errorf("CheckWithRetry returned unhealthy: %v", result.Err)
-	}
-	if atomic.LoadInt32(&callCount) != 3 {
-		t.Errorf("Server called %d times, want 3", callCount)
-	}
-	if retryAttempts != 2 {
-		t.Errorf("Retry callback called %d times, want 2", retryAttempts)
-	}
 }
 
 func TestHTTPChecker_CheckWithRetry_AllRetriesFail(t *testing.T) {
-	var callCount int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&callCount, 1)
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		var callCount atomic.Int32
+		checker, target, closeServer := newTestHTTPChecker(t, 5*time.Second, func(w http.ResponseWriter, r *http.Request) {
+			callCount.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		defer closeServer()
 
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
+		retryConfig := RetryConfig{
+			MaxRetries:     2,
+			InitialBackoff: 10 * time.Millisecond,
+			MaxBackoff:     50 * time.Millisecond,
+		}
 
-	checker := NewHTTPChecker(5 * time.Second)
-	target := Target{
-		ID:              "test",
-		IP:              parts[0],
-		Port:            parts[1],
-		HealthCheckPath: "/health",
-	}
+		result := checker.CheckWithRetry(t.Context(), target, retryConfig, nil)
 
-	retryConfig := RetryConfig{
-		MaxRetries:     2,
-		InitialBackoff: 10 * time.Millisecond,
-		MaxBackoff:     50 * time.Millisecond,
-	}
-
-	result := checker.CheckWithRetry(context.Background(), target, retryConfig, nil)
-
-	if result.Healthy {
-		t.Error("CheckWithRetry returned healthy after all failures")
-	}
-	if result.Err == nil {
-		t.Error("CheckWithRetry should return error after all failures")
-	}
-	// Initial attempt + MaxRetries = 3 total calls
-	if atomic.LoadInt32(&callCount) != 3 {
-		t.Errorf("Server called %d times, want 3", callCount)
-	}
+		if result.Healthy {
+			t.Error("CheckWithRetry returned healthy after all failures")
+		}
+		if result.Err == nil {
+			t.Error("CheckWithRetry should return error after all failures")
+		}
+		// Initial attempt + MaxRetries = 3 total calls
+		if callCount.Load() != 3 {
+			t.Errorf("Server called %d times, want 3", callCount.Load())
+		}
+	})
 }
 
 func TestHTTPChecker_CheckWithRetry_ContextCanceled(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		checker, target, closeServer := newTestHTTPChecker(t, 5*time.Second, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		})
+		defer closeServer()
 
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
+		retryConfig := RetryConfig{
+			MaxRetries:     10,
+			InitialBackoff: 100 * time.Millisecond,
+			MaxBackoff:     1 * time.Second,
+		}
 
-	checker := NewHTTPChecker(5 * time.Second)
-	target := Target{
-		ID:              "test",
-		IP:              parts[0],
-		Port:            parts[1],
-		HealthCheckPath: "/health",
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
 
-	retryConfig := RetryConfig{
-		MaxRetries:     10,
-		InitialBackoff: 100 * time.Millisecond,
-		MaxBackoff:     1 * time.Second,
-	}
+		result := checker.CheckWithRetry(ctx, target, retryConfig, nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-
-	result := checker.CheckWithRetry(ctx, target, retryConfig, nil)
-
-	if result.Healthy {
-		t.Error("CheckWithRetry returned healthy after context canceled")
-	}
-	if result.Err == nil {
-		t.Fatal("CheckWithRetry should return context error when canceled")
-	}
-	if !errors.Is(result.Err, context.DeadlineExceeded) {
-		t.Errorf("CheckWithRetry error = %v, expected context deadline exceeded", result.Err)
-	}
+		if result.Healthy {
+			t.Error("CheckWithRetry returned healthy after context canceled")
+		}
+		if result.Err == nil {
+			t.Fatal("CheckWithRetry should return context error when canceled")
+		}
+		if !errors.Is(result.Err, context.DeadlineExceeded) {
+			t.Errorf("CheckWithRetry error = %v, expected context deadline exceeded", result.Err)
+		}
+	})
 }
 
 func TestHTTPChecker_CheckAll(t *testing.T) {
-	var callCount int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&callCount, 1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	synctest.Test(t, func(t *testing.T) {
+		var callCount atomic.Int32
+		checker, baseTarget, closeServer := newTestHTTPChecker(t, 5*time.Second, func(w http.ResponseWriter, r *http.Request) {
+			callCount.Add(1)
+			w.WriteHeader(http.StatusOK)
+		})
+		defer closeServer()
 
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
-
-	checker := NewHTTPChecker(5 * time.Second)
-	targets := []Target{
-		{ID: "1", IP: parts[0], Port: parts[1], HealthCheckPath: "/health"},
-		{ID: "2", IP: parts[0], Port: parts[1], HealthCheckPath: "/health"},
-		{ID: "3", IP: parts[0], Port: parts[1], HealthCheckPath: "/health"},
-	}
-
-	results := checker.CheckAll(context.Background(), targets, 10)
-
-	if len(results) != 3 {
-		t.Errorf("CheckAll returned %d results, want 3", len(results))
-	}
-	for i, result := range results {
-		if !result.Healthy {
-			t.Errorf("Result %d is unhealthy: %v", i, result.Err)
+		targets := []Target{
+			{ID: "1", IP: baseTarget.IP, Port: baseTarget.Port, HealthCheckPath: "/health"},
+			{ID: "2", IP: baseTarget.IP, Port: baseTarget.Port, HealthCheckPath: "/health"},
+			{ID: "3", IP: baseTarget.IP, Port: baseTarget.Port, HealthCheckPath: "/health"},
 		}
-	}
-	if atomic.LoadInt32(&callCount) != 3 {
-		t.Errorf("Server called %d times, want 3", callCount)
-	}
+
+		results := checker.CheckAll(t.Context(), targets, 10)
+
+		if len(results) != 3 {
+			t.Errorf("CheckAll returned %d results, want 3", len(results))
+		}
+		for i, result := range results {
+			if !result.Healthy {
+				t.Errorf("Result %d is unhealthy: %v", i, result.Err)
+			}
+		}
+		if callCount.Load() != 3 {
+			t.Errorf("Server called %d times, want 3", callCount.Load())
+		}
+	})
 }
 
 func TestHTTPChecker_CheckAll_EmptyTargets(t *testing.T) {
 	checker := NewHTTPChecker(5 * time.Second)
-	results := checker.CheckAll(context.Background(), nil, 10)
+	results := checker.CheckAll(t.Context(), nil, 10)
 
 	if results != nil {
 		t.Errorf("CheckAll returned %v for empty targets, want nil", results)
@@ -398,41 +340,39 @@ func TestHTTPChecker_CheckAll_EmptyTargets(t *testing.T) {
 }
 
 func TestHTTPChecker_CheckAll_ConcurrencyLimit(t *testing.T) {
-	var concurrent int32
-	var maxConcurrent int32
+	synctest.Test(t, func(t *testing.T) {
+		var concurrent atomic.Int32
+		var maxConcurrent atomic.Int32
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		current := atomic.AddInt32(&concurrent, 1)
-		for {
-			old := atomic.LoadInt32(&maxConcurrent)
-			if current <= old || atomic.CompareAndSwapInt32(&maxConcurrent, old, current) {
-				break
+		checker, baseTarget, closeServer := newTestHTTPChecker(t, 5*time.Second, func(w http.ResponseWriter, r *http.Request) {
+			current := concurrent.Add(1)
+			for {
+				old := maxConcurrent.Load()
+				if current <= old || maxConcurrent.CompareAndSwap(old, current) {
+					break
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+			concurrent.Add(-1)
+			w.WriteHeader(http.StatusOK)
+		})
+		defer closeServer()
+
+		targets := make([]Target, 20)
+		for i := range targets {
+			targets[i] = Target{
+				ID:              string(rune('A' + i)),
+				IP:              baseTarget.IP,
+				Port:            baseTarget.Port,
+				HealthCheckPath: "/health",
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
-		atomic.AddInt32(&concurrent, -1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
 
-	addr := strings.TrimPrefix(server.URL, "http://")
-	parts := strings.Split(addr, ":")
+		maxAllowed := 5
+		checker.CheckAll(t.Context(), targets, maxAllowed)
 
-	checker := NewHTTPChecker(5 * time.Second)
-	targets := make([]Target, 20)
-	for i := range targets {
-		targets[i] = Target{
-			ID:              string(rune('A' + i)),
-			IP:              parts[0],
-			Port:            parts[1],
-			HealthCheckPath: "/health",
+		if maxConcurrent.Load() > int32(maxAllowed) {
+			t.Errorf("Max concurrent requests = %d, want <= %d", maxConcurrent.Load(), maxAllowed)
 		}
-	}
-
-	maxAllowed := 5
-	checker.CheckAll(context.Background(), targets, maxAllowed)
-
-	if atomic.LoadInt32(&maxConcurrent) > int32(maxAllowed) {
-		t.Errorf("Max concurrent requests = %d, want <= %d", maxConcurrent, maxAllowed)
-	}
+	})
 }
