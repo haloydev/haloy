@@ -205,6 +205,33 @@ func TestCertManagerWildcardMatch(t *testing.T) {
 	}
 }
 
+func TestCertManagerRejectsEscapingSymlink(t *testing.T) {
+	baseDir := t.TempDir()
+	certDir := filepath.Join(baseDir, "certs")
+	if err := os.Mkdir(certDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestCert(t, baseDir, "outside")
+	if err := os.Symlink(filepath.Join(baseDir, "outside.pem"), filepath.Join(certDir, "escaped.example.com.pem")); err != nil {
+		t.Fatal(err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cm, err := NewCertManager(certDir, logger)
+	if err != nil {
+		t.Fatalf("NewCertManager() error = %v", err)
+	}
+
+	cert, err := cm.GetCertificate(&tls.ClientHelloInfo{ServerName: "escaped.example.com"})
+	if err != nil {
+		t.Fatalf("GetCertificate() error = %v", err)
+	}
+	if cert != cm.defaultCert {
+		t.Fatal("GetCertificate() followed symlink escaping certDir, want default cert")
+	}
+}
+
 func writeTestCert(t *testing.T, dir, domain string) {
 	t.Helper()
 

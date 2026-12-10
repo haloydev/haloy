@@ -220,3 +220,26 @@ func TestAssembleImageTarRejectsTraversalLayerPath(t *testing.T) {
 		t.Error("AssembleImageTar() with traversal layer path = nil, want error")
 	}
 }
+
+func TestGetLayerPathRejectsEscapingSymlink(t *testing.T) {
+	store, dataDir := newTestStore(t)
+
+	outsideFile := filepath.Join(filepath.Dir(dataDir), "outside-secret.tar")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	digest := digestFor([]byte("secret"))
+	hash := strings.TrimPrefix(digest, "sha256:")
+	layerDir := filepath.Join(store.basePath, hash)
+	if err := os.MkdirAll(layerDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(layerDir, "layer.tar")); err != nil {
+		t.Fatalf("Symlink() error = %v", err)
+	}
+
+	if _, err := store.GetLayerPath(digest); err == nil {
+		t.Fatal("GetLayerPath() followed symlink escaping layerstore root, want error")
+	}
+}

@@ -57,8 +57,9 @@ func NewChallengeServer(port string) *ChallengeServer {
 		port:       port,
 	}
 	cs.server = &http.Server{
-		Addr:    "127.0.0.1:" + port,
-		Handler: cs,
+		Addr:              "127.0.0.1:" + port,
+		Handler:           cs,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return cs
 }
@@ -357,7 +358,7 @@ func (m *ACMEClientManager) ObtainCertificate(ctx context.Context, domains []str
 
 func fetchIssuedCertificateWithRetry(ctx context.Context, client *acme.Client, certURL string, bundle bool) ([][]byte, error) {
 	var lastErr error
-	for attempt := 0; attempt < 10; attempt++ {
+	for attempt := range 10 {
 		derCerts, err := client.FetchCert(ctx, certURL, bundle)
 		if err == nil {
 			return derCerts, nil
@@ -381,8 +382,8 @@ func fetchIssuedCertificateWithRetry(ctx context.Context, client *acme.Client, c
 }
 
 func isIssuedCertificatePending(err error) bool {
-	var acmeErr *acme.Error
-	if !errors.As(err, &acmeErr) {
+	acmeErr, ok := errors.AsType[*acme.Error](err)
+	if !ok {
 		return false
 	}
 	return acmeErr.StatusCode == http.StatusNotFound &&

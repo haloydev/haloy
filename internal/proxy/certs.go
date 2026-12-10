@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"math/big"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,7 +137,7 @@ func validCertHostname(name string) bool {
 	if name == "" || len(name) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(name, ".") {
+	for label := range strings.SplitSeq(name, ".") {
 		if label == "" || len(label) > 63 {
 			return false
 		}
@@ -266,10 +265,14 @@ func (cm *CertManager) loadAllCertificates() error {
 
 // loadCertificate loads a certificate for a specific domain.
 func (cm *CertManager) loadCertificate(domain string) (*tls.Certificate, error) {
-	certPath := filepath.Join(cm.certDir, domain+".pem")
+	root, err := os.OpenRoot(cm.certDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open certificate directory: %w", err)
+	}
+	defer root.Close()
 
 	// The .pem file contains both the private key and certificate (combined format)
-	certData, err := os.ReadFile(certPath)
+	certData, err := root.ReadFile(domain + ".pem")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read certificate file: %w", err)
 	}

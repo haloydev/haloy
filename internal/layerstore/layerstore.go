@@ -1,6 +1,7 @@
 package layerstore
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -69,21 +70,26 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 
 	expectedHash := strings.TrimPrefix(digest, "sha256:")
 
-	layerDir := filepath.Join(s.basePath, expectedHash)
-	if err := os.MkdirAll(layerDir, constants.ModeDirPrivate); err != nil {
+	root, err := os.OpenRoot(s.basePath)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open layers directory: %w", err)
+	}
+	defer root.Close()
+
+	if err := root.MkdirAll(expectedHash, constants.ModeDirPrivate); err != nil {
 		return 0, fmt.Errorf("failed to create layer directory: %w", err)
 	}
 
-	layerPath := filepath.Join(layerDir, "layer.tar")
+	layerRel := filepath.Join(expectedHash, "layer.tar")
+	tempRel := filepath.Join(expectedHash, "layer-"+rand.Text()+".tar.tmp")
 
-	tempFile, err := os.CreateTemp(layerDir, "layer-*.tar.tmp")
+	tempFile, err := root.OpenFile(tempRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return 0, fmt.Errorf("failed to create temporary file: %w", err)
 	}
-	tempPath := tempFile.Name()
 	defer func() {
 		tempFile.Close()
-		os.Remove(tempPath) // Clean up temp file if we fail
+		root.Remove(tempRel) // Clean up temp file if we fail
 	}()
 
 	hasher := sha256.New()
@@ -103,7 +109,7 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 		return 0, fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expectedHash, actualHash)
 	}
 
-	if err := os.Rename(tempPath, layerPath); err != nil {
+	if err := root.Rename(tempRel, layerRel); err != nil {
 		return 0, fmt.Errorf("failed to rename layer file: %w", err)
 	}
 
@@ -115,7 +121,7 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 		LastUsedAt: now,
 	}
 	if err := s.db.SaveLayer(layer); err != nil {
-		os.Remove(layerPath)
+		root.Remove(layerRel)
 		return 0, fmt.Errorf("failed to save layer to database: %w", err)
 	}
 
@@ -128,14 +134,23 @@ func (s *LayerStore) GetLayerPath(digest string) (string, error) {
 		return "", err
 	}
 
-	hash := strings.TrimPrefix(digest, "sha256:")
-	layerPath := filepath.Join(s.basePath, hash, "layer.tar")
+	root, err := os.OpenRoot(s.basePath)
+	if err != nil {
+		return "", fmt.Errorf("failed to open layers directory: %w", err)
+	}
+	defer root.Close()
 
-	if _, err := os.Stat(layerPath); os.IsNotExist(err) {
-		return "", fmt.Errorf("layer not found: %s", digest)
+	hash := strings.TrimPrefix(digest, "sha256:")
+	layerRel := filepath.Join(hash, "layer.tar")
+
+	if _, err := root.Stat(layerRel); err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("layer not found: %s", digest)
+		}
+		return "", fmt.Errorf("failed to stat layer %s: %w", digest, err)
 	}
 
-	return layerPath, nil
+	return filepath.Join(s.basePath, layerRel), nil
 }
 
 // TouchLayers updates the last_used_at timestamp for multiple layers
@@ -149,10 +164,15 @@ func (s *LayerStore) DeleteLayer(digest string) error {
 		return err
 	}
 
-	hash := strings.TrimPrefix(digest, "sha256:")
-	layerDir := filepath.Join(s.basePath, hash)
+	root, err := os.OpenRoot(s.basePath)
+	if err != nil {
+		return fmt.Errorf("failed to open layers directory: %w", err)
+	}
+	defer root.Close()
 
-	if err := os.RemoveAll(layerDir); err != nil && !os.IsNotExist(err) {
+	hash := strings.TrimPrefix(digest, "sha256:")
+
+	if err := root.RemoveAll(hash); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove layer directory: %w", err)
 	}
 
