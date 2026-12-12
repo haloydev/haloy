@@ -70,6 +70,11 @@ func (c *Config) FindRoute(host string) *Route {
 	return c.hosts[strings.ToLower(host)]
 }
 
+// findRouteLower looks up an already-lowercased host in the routing table.
+func (c *Config) findRouteLower(host string) *Route {
+	return c.hosts[host]
+}
+
 // APIDomain returns the domain for the haloy API (lowercase).
 func (c *Config) APIDomain() string {
 	return c.apiDomain

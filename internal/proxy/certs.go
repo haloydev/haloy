@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/big"
 	"os"
 	"strings"
@@ -23,8 +24,9 @@ type CertManager struct {
 	certDir string
 	logger  *slog.Logger
 
-	mu    sync.RWMutex
-	certs map[string]*tls.Certificate // domain -> certificate
+	// writeMu serializes certificate map updates; reads are lock-free via certs.
+	writeMu sync.Mutex
+	certs   atomic.Pointer[map[string]*tls.Certificate] // domain -> certificate
 
 	// defaultCert is a self-signed certificate returned for connections without SNI.
 	// This prevents TLS handshake errors from being logged for scanner/bot traffic.
@@ -40,8 +42,9 @@ func NewCertManager(certDir string, logger *slog.Logger) (*CertManager, error) {
 	cm := &CertManager{
 		certDir: certDir,
 		logger:  logger,
-		certs:   make(map[string]*tls.Certificate),
 	}
+	empty := make(map[string]*tls.Certificate)
+	cm.certs.Store(&empty)
 
 	// Generate default self-signed certificate for connections without SNI
 	defaultCert, err := generateSelfSignedCert()
@@ -101,33 +104,46 @@ func (cm *CertManager) SetRouteTable(config *Config) {
 	cm.routes.Store(config)
 }
 
-func (cm *CertManager) getCachedCertificate(domain string) (*tls.Certificate, bool) {
-	cm.mu.RLock()
-	cert, ok := cm.certs[domain]
-	cm.mu.RUnlock()
-	return cert, ok
-}
+func (cm *CertManager) lookupCertificate(domain string) (*tls.Certificate, error) {
+	if m := cm.certs.Load(); m != nil {
+		if cert := (*m)[domain]; cert != nil {
+			return cert, nil
+		}
+	}
 
-func (cm *CertManager) loadAndCacheCertificate(domain string) (*tls.Certificate, error) {
 	cert, err := cm.loadCertificate(domain)
 	if err != nil {
 		return nil, err
 	}
 
-	cm.mu.Lock()
-	cm.certs[domain] = cert
-	cm.mu.Unlock()
-
+	cm.writeMu.Lock()
+	defer cm.writeMu.Unlock()
+	var next map[string]*tls.Certificate
+	if cur := cm.certs.Load(); cur != nil {
+		// Another handshake or reload may have filled the cache during I/O.
+		if cached := (*cur)[domain]; cached != nil {
+			return cached, nil
+		}
+		next = maps.Clone(*cur)
+	} else {
+		next = make(map[string]*tls.Certificate, 1)
+	}
+	next[domain] = cert
+	cm.certs.Store(&next)
 	return cert, nil
 }
 
 // wildcardDomain returns a one-level wildcard domain for the provided hostname.
 func wildcardDomain(domain string) string {
-	parts := strings.Split(domain, ".")
-	if len(parts) < 3 {
+	dot := strings.IndexByte(domain, '.')
+	if dot <= 0 || dot+1 >= len(domain) {
 		return ""
 	}
-	return "*." + strings.Join(parts[1:], ".")
+	rest := domain[dot+1:]
+	if strings.IndexByte(rest, '.') == -1 {
+		return ""
+	}
+	return "*." + rest
 }
 
 // validCertHostname reports whether name is a plausible DNS hostname. The SNI
@@ -162,39 +178,27 @@ func (cm *CertManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certific
 	}
 
 	routes := cm.routes.Load()
-	known := routes == nil || routes.IsKnownHost(serverName)
-	if !known {
-		return cm.defaultCert, nil
-	}
-
-	if cert, ok := cm.getCachedCertificate(serverName); ok {
-		return cert, nil
-	}
-
-	// Only touch disk for domains we actually route, so scanner traffic with
-	// random SNI values stays away from the filesystem. A nil route table
-	// (not set yet) is treated as permissive.
-	if cert, err := cm.loadAndCacheCertificate(serverName); err == nil {
-		return cert, nil
-	}
-
-	// Aliases are covered by their canonical domain's certificate.
-	if routes != nil {
-		if canonical, ok := routes.ResolveCanonical(serverName); ok && canonical != serverName {
-			if cert, ok := cm.getCachedCertificate(canonical); ok {
-				return cert, nil
-			}
-			if cert, err := cm.loadAndCacheCertificate(canonical); err == nil {
-				return cert, nil
-			}
+	var canonical string
+	if routes != nil && serverName != routes.apiDomain {
+		route := routes.findRouteLower(serverName)
+		if route == nil {
+			return cm.defaultCert, nil
 		}
+		canonical = route.Canonical
 	}
 
-	if wildcard := wildcardDomain(serverName); wildcard != "" {
-		if cert, ok := cm.getCachedCertificate(wildcard); ok {
+	// Check disk on each cache miss before considering a less specific match.
+	// A new PEM can appear between reloads while a fallback is already cached.
+	if cert, err := cm.lookupCertificate(serverName); err == nil {
+		return cert, nil
+	}
+	if canonical != "" && canonical != serverName {
+		if cert, err := cm.lookupCertificate(canonical); err == nil {
 			return cert, nil
 		}
-		if cert, err := cm.loadAndCacheCertificate(wildcard); err == nil {
+	}
+	if wildcard := wildcardDomain(serverName); wildcard != "" {
+		if cert, err := cm.lookupCertificate(wildcard); err == nil {
 			return cert, nil
 		}
 	}
@@ -211,9 +215,11 @@ func (cm *CertManager) ReloadCertificates() error {
 
 // CertCount returns the number of certificates currently cached.
 func (cm *CertManager) CertCount() int {
-	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-	return len(cm.certs)
+	m := cm.certs.Load()
+	if m == nil {
+		return 0
+	}
+	return len(*m)
 }
 
 // loadAllCertificates loads all .pem files from the certificate directory.
@@ -255,9 +261,9 @@ func (cm *CertManager) loadAllCertificates() error {
 		cm.logger.Debug("Loaded certificate", "domain", domain)
 	}
 
-	cm.mu.Lock()
-	cm.certs = newCerts
-	cm.mu.Unlock()
+	cm.writeMu.Lock()
+	cm.certs.Store(&newCerts)
+	cm.writeMu.Unlock()
 
 	cm.logger.Info("Certificates loaded", "count", len(newCerts))
 	return nil

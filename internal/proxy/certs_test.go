@@ -63,6 +63,52 @@ func TestCertManagerAliasMatch(t *testing.T) {
 	}
 }
 
+func TestCertManagerPrefersNewCertificateOverCachedFallback(t *testing.T) {
+	const alias = "alias.example.com"
+	for _, tt := range []struct {
+		cached string
+		added  string
+	}{
+		{"example.com", alias},
+		{"*.example.com", alias},
+		{"*.example.com", "example.com"},
+	} {
+		t.Run(tt.added+" over "+tt.cached, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTestCert(t, dir, tt.cached)
+			cm, err := NewCertManager(dir, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rb := NewRouteBuilder()
+			rb.AddRoute("example.com", []string{alias}, nil)
+			cfg, err := rb.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm.SetRouteTable(cfg)
+
+			check := func(want string) {
+				t.Helper()
+				cert, err := cm.GetCertificate(&tls.ClientHelloInfo{ServerName: alias})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cert == cm.defaultCert || cert.Leaf == nil {
+					t.Fatalf("missing certificate for %s", want)
+				}
+				if got := cert.Leaf.Subject.CommonName; got != want {
+					t.Errorf("certificate for %s = %q, want %q", alias, got, want)
+				}
+			}
+			check(tt.cached)
+			// A new PEM must take precedence even before a full reload.
+			writeTestCert(t, dir, tt.added)
+			check(tt.added)
+		})
+	}
+}
+
 func TestCertManagerRejectsMaliciousSNI(t *testing.T) {
 	baseDir := t.TempDir()
 	certDir := filepath.Join(baseDir, "certs")
