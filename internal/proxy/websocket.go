@@ -32,8 +32,18 @@ func setForwardedHeaders(r *http.Request) {
 
 // isWebSocketUpgrade checks if the request is a WebSocket upgrade request.
 func isWebSocketUpgrade(r *http.Request) bool {
-	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket") &&
-		strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade")
+	upgrades := r.Header["Upgrade"]
+	if len(upgrades) == 0 || !strings.EqualFold(upgrades[0], "websocket") {
+		return false
+	}
+	for _, conn := range r.Header["Connection"] {
+		for token := range strings.SplitSeq(conn, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // handleWebSocket handles WebSocket upgrade requests by hijacking the connection
@@ -100,6 +110,7 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request, route *R
 		_ = clientConn.Close()
 	})
 
+	// TCPConn's ReadFrom and WriteTo bypass any buffer passed to io.CopyBuffer.
 	var wg sync.WaitGroup
 
 	// Client -> Backend

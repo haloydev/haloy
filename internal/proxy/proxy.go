@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -113,9 +114,77 @@ func (c *Config) ResolveCanonical(domain string) (string, bool) {
 	return "", false
 }
 
+// compiledBackend caches the pre-built ReverseProxy and formatted host:port
+// for a single backend so requests do not allocate proxy structs or closures.
+type compiledBackend struct {
+	addr  string
+	proxy *httputil.ReverseProxy
+}
+
+// compiledRoute pairs a Route with its pre-built backend proxies.
+type compiledRoute struct {
+	route    *Route
+	backends []compiledBackend
+}
+
+// compiledConfig mirrors a Config snapshot with pre-built ReverseProxy
+// instances bound to a specific Proxy's transports and pools.
+type compiledConfig struct {
+	hosts      map[string]*compiledRoute
+	apiDomain  string
+	apiBackend *compiledBackend
+}
+
+// proxyAttemptWriter wraps an http.ResponseWriter so a shared ReverseProxy can
+// log requests and coordinate dial failover without per-request closures or
+// context allocations.
+type proxyAttemptWriter struct {
+	w         http.ResponseWriter
+	proxy     *Proxy
+	req       *http.Request
+	startTime time.Time
+	canRetry  bool
+	retryErr  error
+	logged    bool
+}
+
+func (pw *proxyAttemptWriter) Header() http.Header {
+	return pw.w.Header()
+}
+
+func (pw *proxyAttemptWriter) WriteHeader(statusCode int) {
+	if statusCode >= 200 && !pw.logged {
+		pw.logged = true
+		pw.proxy.logRequest(pw.req, statusCode, time.Since(pw.startTime))
+	}
+	pw.w.WriteHeader(statusCode)
+}
+
+func (pw *proxyAttemptWriter) Write(b []byte) (int, error) {
+	if !pw.logged {
+		pw.logged = true
+		pw.proxy.logRequest(pw.req, http.StatusOK, time.Since(pw.startTime))
+	}
+	return pw.w.Write(b)
+}
+
+func (pw *proxyAttemptWriter) Unwrap() http.ResponseWriter {
+	return pw.w
+}
+
+func (pw *proxyAttemptWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, brw, err := http.NewResponseController(pw.w).Hijack()
+	if err == nil && !pw.logged {
+		pw.logged = true
+		pw.proxy.logRequest(pw.req, http.StatusSwitchingProtocols, time.Since(pw.startTime))
+	}
+	return conn, brw, err
+}
+
 // Proxy is an HTTP reverse proxy with TLS termination and host-based routing.
 type Proxy struct {
 	config     atomic.Pointer[Config]
+	compiled   atomic.Pointer[compiledConfig]
 	certLoader CertLoader
 	logger     *slog.Logger
 
@@ -134,8 +203,14 @@ type Proxy struct {
 	// response, so this transport must not use the application timeout.
 	apiTransport *http.Transport
 
+	// acmeProxy forwards ACME HTTP-01 challenges to haloyd's challenge server.
+	acmeProxy *httputil.ReverseProxy
+
 	// bufferPool shares response copy buffers across app and API proxies.
 	bufferPool *bufferPool
+
+	// attemptWriterPool reuses per-request ResponseWriter wrappers.
+	attemptWriterPool sync.Pool
 
 	// For graceful shutdown
 	shutdownMu sync.Mutex
@@ -186,8 +261,10 @@ func newBackendTransport(responseHeaderTimeout time.Duration) *http.Transport {
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		MaxIdleConns:          256,
-		MaxIdleConnsPerHost:   32,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   128,
+		ReadBufferSize:        32 * 1024,
+		WriteBufferSize:       32 * 1024,
 		DisableCompression:    true,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -206,15 +283,158 @@ func New(logger *slog.Logger, certLoader CertLoader) *Proxy {
 		apiTransport: newBackendTransport(apiResponseHeaderTimeout),
 		bufferPool:   newBufferPool(),
 		hijackConns:  make(map[net.Conn]struct{}),
+		attemptWriterPool: sync.Pool{
+			New: func() any {
+				return &proxyAttemptWriter{}
+			},
+		},
+	}
+
+	acmeTargetURL := &url.URL{
+		Scheme: "http",
+		Host:   "127.0.0.1:" + constants.CertificatesHTTPProviderPort,
+	}
+	p.acmeProxy = &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(acmeTargetURL)
+			pr.Out.Header.Del("X-Real-IP")
+			pr.Out.Host = pr.In.Host
+		},
+		Transport: p.transport,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// ACME challenge not available - this is expected when no challenge is pending
+			http.Error(w, "ACME challenge not found", http.StatusNotFound)
+		},
 	}
 
 	// Initialize with empty config
-	p.config.Store(&Config{
+	emptyCfg := &Config{
 		routes: make(map[string]*Route),
 		hosts:  make(map[string]*Route),
+	}
+	p.config.Store(emptyCfg)
+	p.compiled.Store(&compiledConfig{
+		hosts: make(map[string]*compiledRoute),
 	})
 
 	return p
+}
+
+func (p *Proxy) newAppBackendProxy(backend Backend) compiledBackend {
+	backendAddr := net.JoinHostPort(backend.IP, backend.Port)
+	targetURL := &url.URL{
+		Scheme: "http",
+		Host:   backendAddr,
+	}
+	return compiledBackend{
+		addr: backendAddr,
+		proxy: &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(targetURL)
+				pr.SetXForwarded()
+				pr.Out.Header.Del("X-Real-IP")
+				pr.Out.Host = pr.In.Host
+			},
+			Transport:  p.transport,
+			BufferPool: p.bufferPool,
+			// Backends may flush headers before producing even a fixed-length body.
+			FlushInterval: -1,
+			ErrorHandler: func(w http.ResponseWriter, outReq *http.Request, err error) {
+				if pw, ok := w.(*proxyAttemptWriter); ok {
+					if pw.canRetry && isDialError(err) && pw.req.Context().Err() == nil {
+						pw.retryErr = err
+						return
+					}
+					p.logger.Error("Proxy error",
+						"host", pw.req.Host,
+						"path", pw.req.URL.Path,
+						"backend", backendAddr,
+						"error", err)
+					pw.logged = true
+					p.logRequest(pw.req, http.StatusBadGateway, time.Since(pw.startTime))
+					p.serveErrorPage(pw.w, http.StatusBadGateway, "Backend unavailable")
+					return
+				}
+				p.logger.Error("Proxy error",
+					"host", outReq.Host,
+					"path", outReq.URL.Path,
+					"backend", backendAddr,
+					"error", err)
+				p.serveErrorPage(w, http.StatusBadGateway, "Backend unavailable")
+			},
+		},
+	}
+}
+
+func (p *Proxy) newAPIBackendProxy(backend Backend) *compiledBackend {
+	backendAddr := net.JoinHostPort(backend.IP, backend.Port)
+	targetURL := &url.URL{
+		Scheme: "http",
+		Host:   backendAddr,
+	}
+	return &compiledBackend{
+		addr: backendAddr,
+		proxy: &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(targetURL)
+				pr.SetXForwarded()
+				pr.Out.Header.Del("X-Real-IP")
+				pr.Out.Host = pr.In.Host
+			},
+			Transport:     p.apiTransport,
+			BufferPool:    p.bufferPool,
+			FlushInterval: -1,
+			ErrorHandler: func(w http.ResponseWriter, outReq *http.Request, err error) {
+				if pw, ok := w.(*proxyAttemptWriter); ok {
+					p.logger.Error("API proxy error",
+						"host", pw.req.Host,
+						"path", pw.req.URL.Path,
+						"backend", backendAddr,
+						"error", err)
+					pw.logged = true
+					p.logRequest(pw.req, http.StatusServiceUnavailable, time.Since(pw.startTime))
+					p.serveErrorPage(pw.w, http.StatusServiceUnavailable, "Control plane unavailable")
+					return
+				}
+				p.logger.Error("API proxy error",
+					"host", outReq.Host,
+					"path", outReq.URL.Path,
+					"backend", backendAddr,
+					"error", err)
+				p.serveErrorPage(w, http.StatusServiceUnavailable, "Control plane unavailable")
+			},
+		},
+	}
+}
+
+func (p *Proxy) compileConfig(cfg *Config) *compiledConfig {
+	byRoute := make(map[*Route]*compiledRoute, len(cfg.routes))
+	for _, route := range cfg.routes {
+		backends := make([]compiledBackend, len(route.Backends))
+		for i, b := range route.Backends {
+			backends[i] = p.newAppBackendProxy(b)
+		}
+		byRoute[route] = &compiledRoute{
+			route:    route,
+			backends: backends,
+		}
+	}
+
+	hosts := make(map[string]*compiledRoute, len(cfg.hosts))
+	for host, route := range cfg.hosts {
+		hosts[host] = byRoute[route]
+	}
+
+	var apiBackend *compiledBackend
+	if b, ok := cfg.APIBackend(); ok {
+		apiBackend = p.newAPIBackendProxy(b)
+	}
+
+	return &compiledConfig{
+		hosts:      hosts,
+		apiDomain:  cfg.apiDomain,
+		apiBackend: apiBackend,
+	}
 }
 
 // UpdateConfig atomically updates the proxy configuration. If the cert loader
@@ -224,6 +444,7 @@ func (p *Proxy) UpdateConfig(config *Config) {
 	if config == nil {
 		return
 	}
+	p.compiled.Store(p.compileConfig(config))
 	p.config.Store(config)
 	if ra, ok := p.certLoader.(interface{ SetRouteTable(*Config) }); ok {
 		ra.SetRouteTable(config)
@@ -424,7 +645,7 @@ func (p *Proxy) httpHandler() http.Handler {
 		// Check if this is the API domain
 		if config.APIDomain() != "" && host == config.APIDomain() {
 			targetHost = config.APIDomain()
-		} else if route := config.FindRoute(host); route != nil {
+		} else if route := config.findRouteLower(host); route != nil {
 			// Redirect to canonical domain
 			targetHost = route.Canonical
 		}
@@ -455,20 +676,22 @@ func (p *Proxy) httpsHandler() http.Handler {
 		// Get host without port
 		host := extractHost(r.Host)
 
-		config := p.config.Load()
+		cc := p.compiled.Load()
 
 		// Check if this is the API domain - forward to the control plane
-		if config.APIDomain() != "" && host == config.APIDomain() {
-			p.proxyToAPIBackend(w, r, startTime)
+		if cc.apiDomain != "" && host == cc.apiDomain {
+			p.proxyToCompiledAPIBackend(w, r, cc.apiBackend, startTime)
 			return
 		}
 
 		// Find matching route
-		route := config.FindRoute(host)
-		if route == nil {
+		cr := cc.hosts[host]
+		if cr == nil {
 			p.serveErrorPage(w, http.StatusNotFound, "Not Found")
 			return
 		}
+
+		route := cr.route
 
 		// Check if this is an alias that should redirect to canonical
 		if host != route.Canonical {
@@ -490,14 +713,34 @@ func (p *Proxy) httpsHandler() http.Handler {
 			return
 		}
 
-		if len(route.Backends) == 0 {
+		if len(cr.backends) == 0 {
 			p.logRequest(r, http.StatusBadGateway, time.Since(startTime))
 			p.serveErrorPage(w, http.StatusBadGateway, "No healthy backends available for this application")
 			return
 		}
 
-		p.proxyToBackend(w, r, route, startTime)
+		p.proxyToCompiledBackend(w, r, cr, startTime)
 	})
+}
+
+func (p *Proxy) getAttemptWriter(w http.ResponseWriter, r *http.Request, startTime time.Time, canRetry bool) *proxyAttemptWriter {
+	pw := p.attemptWriterPool.Get().(*proxyAttemptWriter)
+	pw.w = w
+	pw.proxy = p
+	pw.req = r
+	pw.startTime = startTime
+	pw.canRetry = canRetry
+	pw.retryErr = nil
+	pw.logged = false
+	return pw
+}
+
+func (p *Proxy) putAttemptWriter(pw *proxyAttemptWriter) {
+	pw.w = nil
+	pw.proxy = nil
+	pw.req = nil
+	pw.retryErr = nil
+	p.attemptWriterPool.Put(pw)
 }
 
 // proxyToBackend proxies the request to one of the route's backends. If the
@@ -505,8 +748,18 @@ func (p *Proxy) httpsHandler() http.Handler {
 // the next backend; a dial error means no bytes were sent, so the request is
 // safe to replay.
 func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Route, startTime time.Time) {
+	backends := make([]compiledBackend, len(route.Backends))
+	for i, b := range route.Backends {
+		backends[i] = p.newAppBackendProxy(b)
+	}
+	p.proxyToCompiledBackend(w, r, &compiledRoute{route: route, backends: backends}, startTime)
+}
+
+func (p *Proxy) proxyToCompiledBackend(w http.ResponseWriter, r *http.Request, cr *compiledRoute, startTime time.Time) {
+	route := cr.route
+	backends := cr.backends
 	maxAttempts := 1
-	if len(route.Backends) > 1 {
+	if len(backends) > 1 {
 		maxAttempts = 2
 
 		// Both Transport and ReverseProxy close the body even when dialing
@@ -519,57 +772,27 @@ func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Ro
 		}
 	}
 
+	pw := p.getAttemptWriter(w, r, startTime, maxAttempts > 1)
+	defer p.putAttemptWriter(pw)
+
 	// Other requests can advance the round-robin counter between attempts.
 	startIndex := route.nextBackendIndex()
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		index := (startIndex + attempt - 1) % len(route.Backends)
-		backend := route.Backends[index]
-		backendAddr := net.JoinHostPort(backend.IP, backend.Port)
+		index := (startIndex + attempt - 1) % len(backends)
+		cb := &backends[index]
 
-		targetURL := &url.URL{
-			Scheme: "http",
-			Host:   backendAddr,
-		}
+		pw.canRetry = attempt < maxAttempts
+		pw.retryErr = nil
+		pw.logged = false
 
-		var retryErr error
-
-		proxy := &httputil.ReverseProxy{
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.SetURL(targetURL)
-				pr.SetXForwarded()
-				pr.Out.Header.Del("X-Real-IP")
-				pr.Out.Host = r.Host
-			},
-			Transport:     p.transport,
-			BufferPool:    p.bufferPool,
-			FlushInterval: -1, // Flush immediately for streaming
-			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				if attempt < maxAttempts && isDialError(err) && r.Context().Err() == nil {
-					retryErr = err
-					return
-				}
-				p.logger.Error("Proxy error",
-					"host", r.Host,
-					"path", r.URL.Path,
-					"backend", backendAddr,
-					"error", err)
-				p.logRequest(r, http.StatusBadGateway, time.Since(startTime))
-				p.serveErrorPage(w, http.StatusBadGateway, "Backend unavailable")
-			},
-			ModifyResponse: func(resp *http.Response) error {
-				p.logRequest(r, resp.StatusCode, time.Since(startTime))
-				return nil
-			},
-		}
-
-		proxy.ServeHTTP(w, r)
-		if retryErr == nil {
+		cb.proxy.ServeHTTP(pw, r)
+		if pw.retryErr == nil {
 			return
 		}
 		p.logger.Warn("Backend dial failed, retrying with next backend",
 			"host", r.Host,
-			"backend", backendAddr,
-			"error", retryErr)
+			"backend", cb.addr,
+			"error", pw.retryErr)
 	}
 }
 
@@ -577,48 +800,25 @@ func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Ro
 // listener. There is exactly one backend, so no retry; if the control plane
 // is down (e.g. mid-upgrade) the client gets 503 and can retry.
 func (p *Proxy) proxyToAPIBackend(w http.ResponseWriter, r *http.Request, startTime time.Time) {
-	backend, ok := p.config.Load().APIBackend()
-	if !ok {
+	p.proxyToCompiledAPIBackend(w, r, p.compiled.Load().apiBackend, startTime)
+}
+
+func (p *Proxy) proxyToCompiledAPIBackend(w http.ResponseWriter, r *http.Request, cb *compiledBackend, startTime time.Time) {
+	if cb == nil {
 		p.logRequest(r, http.StatusServiceUnavailable, time.Since(startTime))
 		p.serveErrorPage(w, http.StatusServiceUnavailable, "Control plane unavailable")
 		return
 	}
 
-	targetURL := &url.URL{
-		Scheme: "http",
-		Host:   net.JoinHostPort(backend.IP, backend.Port),
-	}
-
-	proxy := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(targetURL)
-			pr.SetXForwarded()
-			pr.Out.Header.Del("X-Real-IP")
-			pr.Out.Host = r.Host
-		},
-		Transport:     p.apiTransport,
-		BufferPool:    p.bufferPool,
-		FlushInterval: -1, // API streams deploy logs via SSE
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			p.logger.Error("API proxy error",
-				"host", r.Host,
-				"path", r.URL.Path,
-				"backend", targetURL.Host,
-				"error", err)
-			p.logRequest(r, http.StatusServiceUnavailable, time.Since(startTime))
-			p.serveErrorPage(w, http.StatusServiceUnavailable, "Control plane unavailable")
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			p.logRequest(r, resp.StatusCode, time.Since(startTime))
-			return nil
-		},
-	}
-
+	targetWriter := w
 	if requestIsTCPUpgrade(r) {
-		proxy.ServeHTTP(&trackedUpgradeWriter{ResponseWriter: w, proxy: p}, r)
-		return
+		targetWriter = &trackedUpgradeWriter{ResponseWriter: w, proxy: p}
 	}
-	proxy.ServeHTTP(w, r)
+
+	pw := p.getAttemptWriter(targetWriter, r, startTime, false)
+	defer p.putAttemptWriter(pw)
+
+	cb.proxy.ServeHTTP(pw, r)
 }
 
 // isDialError reports whether err came from dialing the backend, meaning no
@@ -630,25 +830,7 @@ func isDialError(err error) bool {
 
 // handleACMEChallenge forwards ACME challenges to the certificate manager's HTTP-01 server.
 func (p *Proxy) handleACMEChallenge(w http.ResponseWriter, r *http.Request) {
-	targetURL := &url.URL{
-		Scheme: "http",
-		Host:   "127.0.0.1:" + constants.CertificatesHTTPProviderPort,
-	}
-
-	proxy := &httputil.ReverseProxy{
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(targetURL)
-			pr.Out.Header.Del("X-Real-IP")
-			pr.Out.Host = r.Host
-		},
-		Transport: p.transport,
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			// ACME challenge not available - this is expected when no challenge is pending
-			http.Error(w, "ACME challenge not found", http.StatusNotFound)
-		},
-	}
-
-	proxy.ServeHTTP(w, r)
+	p.acmeProxy.ServeHTTP(w, r)
 }
 
 // serveErrorPage serves a simple error page.
@@ -677,25 +859,32 @@ func (p *Proxy) serveErrorPage(w http.ResponseWriter, statusCode int, message st
 </html>`, statusCode, message, statusCode, message)
 }
 
-// logRequest logs an HTTP request in structured JSON format.
+// logRequest logs an HTTP request in structured format.
 func (p *Proxy) logRequest(r *http.Request, statusCode int, duration time.Duration) {
-	p.logger.Info(
+	if !p.logger.Enabled(r.Context(), slog.LevelInfo) {
+		return
+	}
+	p.logger.LogAttrs(
+		r.Context(),
+		slog.LevelInfo,
 		"request",
-		"method", r.Method,
-		"host", r.Host,
-		"path", r.URL.Path,
-		"status", statusCode,
-		"duration_ms", duration.Milliseconds(),
-		"remote_addr", r.RemoteAddr,
-		"user_agent", r.UserAgent(),
+		slog.String("method", r.Method),
+		slog.String("host", r.Host),
+		slog.String("path", r.URL.Path),
+		slog.Int("status", statusCode),
+		slog.Int64("duration_ms", duration.Milliseconds()),
+		slog.String("remote_addr", r.RemoteAddr),
+		slog.String("user_agent", r.UserAgent()),
 	)
 }
 
 // extractHost extracts the hostname from a host:port string and lowercases it.
 func extractHost(hostPort string) string {
 	host := hostPort
-	if h, _, err := net.SplitHostPort(hostPort); err == nil {
-		host = h
+	if strings.IndexByte(hostPort, ':') != -1 {
+		if h, _, err := net.SplitHostPort(hostPort); err == nil {
+			host = h
+		}
 	}
 	return strings.ToLower(host)
 }
