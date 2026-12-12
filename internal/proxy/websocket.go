@@ -93,29 +93,32 @@ func (p *Proxy) handleWebSocket(w http.ResponseWriter, r *http.Request, route *R
 
 	p.logRequest(r, http.StatusSwitchingProtocols, time.Since(startTime))
 
-	// Bidirectional copy between client and backend
+	// When either direction ends, close both sockets to unblock the other
+	// copy even if its peer stays idle.
+	closeTunnel := sync.OnceFunc(func() {
+		_ = backendConn.Close()
+		_ = clientConn.Close()
+	})
+
 	var wg sync.WaitGroup
 
 	// Client -> Backend
 	wg.Go(func() {
+		defer closeTunnel()
+
 		// First drain any buffered data from the hijacked connection
-		if clientBuf.Reader.Buffered() > 0 {
-			io.CopyN(backendConn, clientBuf, int64(clientBuf.Reader.Buffered()))
+		if n := clientBuf.Reader.Buffered(); n > 0 {
+			if _, err := io.CopyN(backendConn, clientBuf, int64(n)); err != nil {
+				return
+			}
 		}
 		io.Copy(backendConn, clientConn)
-		// Signal EOF to backend
-		if tcpConn, ok := backendConn.(*net.TCPConn); ok {
-			tcpConn.CloseWrite()
-		}
 	})
 
 	// Backend -> Client
 	wg.Go(func() {
+		defer closeTunnel()
 		io.Copy(clientConn, backendConn)
-		// Signal EOF to client
-		if tcpConn, ok := clientConn.(*net.TCPConn); ok {
-			tcpConn.CloseWrite()
-		}
 	})
 
 	wg.Wait()

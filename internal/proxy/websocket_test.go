@@ -4,15 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"runtime"
 	"runtime/pprof"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -111,69 +112,161 @@ func TestIsWebSocketUpgrade(t *testing.T) {
 	}
 }
 
-func TestShutdown_ForceClosesWebSocketTunnels(t *testing.T) {
-	backendListener, err := net.Listen("tcp", "127.0.0.1:0")
+const upgradeResponse = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+
+type webSocketTunnel struct {
+	proxy   *Proxy
+	client  net.Conn
+	backend net.Conn
+	done    <-chan struct{}
+}
+
+// Send the 101 response but leave it unread so tests can disconnect the
+// backend immediately, before waiting for the handshake at the client.
+func newWebSocketTunnel(t *testing.T, useTLS bool) webSocketTunnel {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer backendListener.Close()
+	defer listener.Close()
 
-	go func() {
-		conn, err := backendListener.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
-			return
-		}
-		conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"))
-		// Keep the tunnel open until the proxy closes it.
-		io.Copy(io.Discard, conn)
-	}()
-
-	backendHost, backendPort, err := net.SplitHostPort(backendListener.Addr().String())
+	backendHost, backendPort, err := net.SplitHostPort(listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	p := newTestProxy()
 	route := &Route{
 		Canonical: "example.com",
 		Backends:  []Backend{{IP: backendHost, Port: backendPort}},
 	}
 
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	done := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
 		p.handleWebSocket(w, r, route, time.Now())
-	}))
-	defer front.Close()
+	})
+	newServer := httptest.NewServer
+	if useTLS {
+		newServer = httptest.NewTLSServer
+	}
+	front := newServer(handler)
+	t.Cleanup(front.Close)
 
-	frontURL, err := url.Parse(front.URL)
+	client, err := net.DialTimeout("tcp", front.Listener.Addr().String(), 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if useTLS {
+		config := front.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		config.ServerName = "example.com"
+		client = tls.Client(client, config)
+	}
+	t.Cleanup(func() { client.Close() })
 
-	clientConn, err := net.Dial("tcp", frontURL.Host)
-	if err != nil {
+	deadline := time.Now().Add(5 * time.Second)
+	if err := client.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
-	defer clientConn.Close()
-
 	handshake := "GET / HTTP/1.1\r\n" +
 		"Host: example.com\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
 		"\r\n"
-	if _, err := clientConn.Write([]byte(handshake)); err != nil {
+	if _, err := io.WriteString(client, handshake); err != nil {
 		t.Fatal(err)
 	}
 
-	// Wait for the 101 response so the tunnel is established and tracked.
-	buf := make([]byte, 1)
-	clientConn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err := clientConn.Read(buf); err != nil {
-		t.Fatalf("did not receive handshake response: %v", err)
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
 	}
+	backend, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { backend.Close() })
+	if err := backend.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := http.ReadRequest(bufio.NewReader(backend)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(backend, upgradeResponse); err != nil {
+		t.Fatal(err)
+	}
+	return webSocketTunnel{proxy: p, client: client, backend: backend, done: done}
+}
+
+func (tunnel webSocketTunnel) readHandshake(t *testing.T) {
+	t.Helper()
+	buf := make([]byte, len(upgradeResponse))
+	if _, err := io.ReadFull(tunnel.client, buf); err != nil {
+		t.Fatalf("reading handshake: %v", err)
+	}
+	if string(buf) != upgradeResponse {
+		t.Fatalf("unexpected handshake: %q", buf)
+	}
+}
+
+func (tunnel webSocketTunnel) assertClosed(t *testing.T) {
+	t.Helper()
+	select {
+	case <-tunnel.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("WebSocket handler did not return after disconnect")
+	}
+	p := tunnel.proxy
+	p.hijackMu.Lock()
+	defer p.hijackMu.Unlock()
+	if p.hijackGroups != 0 || len(p.hijackConns) != 0 {
+		t.Fatalf("still tracking %d groups and %d connections", p.hijackGroups, len(p.hijackConns))
+	}
+}
+
+func TestWebSocketDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		useTLS bool
+	}{
+		{"BackendTLS", true},
+		{"BackendTCP", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tunnel := newWebSocketTunnel(t, tc.useTLS)
+			tunnel.backend.Close()
+			tunnel.readHandshake(t)
+			if _, err := tunnel.client.Read(make([]byte, 1)); err != io.EOF {
+				t.Fatalf("client read after backend disconnect = %v, want EOF", err)
+			}
+			tunnel.assertClosed(t)
+		})
+	}
+
+	t.Run("Client", func(t *testing.T) {
+		tunnel := newWebSocketTunnel(t, true)
+		tunnel.readHandshake(t)
+		tunnel.client.Close()
+		if _, err := tunnel.backend.Read(make([]byte, 1)); err != io.EOF {
+			t.Fatalf("backend read after client disconnect = %v, want EOF", err)
+		}
+		tunnel.assertClosed(t)
+	})
+
+	t.Run("Simultaneous", func(t *testing.T) {
+		tunnel := newWebSocketTunnel(t, true)
+		tunnel.readHandshake(t)
+		var wg sync.WaitGroup
+		wg.Go(func() { tunnel.client.Close() })
+		wg.Go(func() { tunnel.backend.Close() })
+		wg.Wait()
+		tunnel.assertClosed(t)
+	})
+}
+
+func TestShutdown_ForceClosesWebSocketTunnels(t *testing.T) {
+	tunnel := newWebSocketTunnel(t, false)
+	tunnel.readHandshake(t)
+	p, clientConn := tunnel.proxy, tunnel.client
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
