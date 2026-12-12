@@ -35,7 +35,9 @@ const (
 	//   1: initial split-proxy release.
 	//   2: dedicated control-plane transport, pooled copy buffers, larger idle
 	//      backend connection pool, and no proxy-side gzip negotiation.
-	ProxyGeneration = 2
+	//   3: precompiled reverse proxies, lock-free certificate cache reads,
+	//      lower-overhead request logging, and larger per-host idle pools.
+	ProxyGeneration = 3
 
 	// LegacyProxyGeneration is assigned to split-proxy builds released before
 	// generation metadata was added.
