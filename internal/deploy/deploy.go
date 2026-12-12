@@ -8,10 +8,10 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/docker/docker/client"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/docker"
 	"github.com/haloydev/haloy/internal/storage"
+	"github.com/moby/moby/client"
 )
 
 func DeployApp(ctx context.Context, cli *client.Client, db *storage.DB, deploymentID string, targetConfig config.TargetConfig, rawDeployConfig config.DeployConfig, logger *slog.Logger) error {
@@ -27,7 +27,7 @@ func DeployApp(ctx context.Context, cli *client.Client, db *storage.DB, deployme
 		targetConfig.Image.History.Strategy != config.HistoryStrategyNone {
 		dstRef := fmt.Sprintf("%s:%s", targetConfig.Name, deploymentID)
 		if imageRef != dstRef {
-			if err := cli.ImageTag(ctx, imageRef, dstRef); err != nil {
+			if _, err := cli.ImageTag(ctx, client.ImageTagOptions{Source: imageRef, Target: dstRef}); err != nil {
 				return fmt.Errorf("failed to tag image: %w", err)
 			}
 		}

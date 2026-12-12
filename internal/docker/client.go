@@ -6,22 +6,19 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
 
 func NewClient(ctx context.Context) (*client.Client, error) {
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cli, err := client.NewClientWithOpts(
-		client.FromEnv,
-		client.WithAPIVersionNegotiation(),
-	)
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Docker client: %w", err)
 	}
 
-	_, err = cli.Ping(pingCtx)
+	_, err = cli.Ping(pingCtx, client.PingOptions{NegotiateAPIVersion: true})
 	if err != nil {
 		_ = cli.Close() // Best effort close, ignore error
 		if errors.Is(err, context.DeadlineExceeded) {

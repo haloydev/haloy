@@ -7,11 +7,11 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/docker/docker/api/types/events"
-	"github.com/docker/docker/client"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/helpers"
 	"github.com/haloydev/haloy/internal/proxyclient"
+	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/client"
 )
 
 type certRefresher interface {

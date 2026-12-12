@@ -2,7 +2,7 @@ Contributions are welcome under the [MIT License](LICENSE). Here's how to get in
 
 ## Getting Started
 
-Prerequisites: [Go 1.27.5](https://go.dev/dl/), [Docker](https://docs.docker.com/get-docker/), and [Task](https://taskfile.dev/docs/installation).
+Development requires [Go 1.27.5](https://go.dev/dl/), [Docker](https://docs.docker.com/get-docker/), and [Task](https://taskfile.dev/docs/installation). The Moby client requires Docker Engine API 1.40 or later (Docker Engine 19.03+).
 
 ```bash
 git clone https://github.com/haloydev/haloy.git

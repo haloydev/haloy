@@ -3,12 +3,13 @@ package docker
 import (
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/haloydev/haloy/internal/config"
+	"github.com/moby/moby/api/types/container"
 )
 
 // testdata/proc_net holds tables captured on a little-endian (amd64/arm64)
@@ -89,7 +90,7 @@ func TestFindHostSocketConflict(t *testing.T) {
 		s.TimeWait = true
 		return s
 	}
-	appContainer := func(app string, ports ...container.Port) container.Summary {
+	appContainer := func(app string, ports ...container.PortSummary) container.Summary {
 		return container.Summary{Labels: map[string]string{config.LabelAppName: app}, Ports: ports}
 	}
 
@@ -153,16 +154,16 @@ func TestFindHostSocketConflict(t *testing.T) {
 				connected("tcp", "10.0.2.15", 8890, "203.0.113.7:51000"),
 			},
 			running: []container.Summary{appContainer("noray",
-				container.Port{IP: "0.0.0.0", PrivatePort: 8890, PublicPort: 8890, Type: "tcp"},
-				container.Port{IP: "::", PrivatePort: 8890, PublicPort: 8890, Type: "tcp"},
-				container.Port{IP: "0.0.0.0", PrivatePort: 49200, PublicPort: 49200, Type: "udp"},
+				container.PortSummary{IP: netip.MustParseAddr("0.0.0.0"), PrivatePort: 8890, PublicPort: 8890, Type: "tcp"},
+				container.PortSummary{IP: netip.MustParseAddr("::"), PrivatePort: 8890, PublicPort: 8890, Type: "tcp"},
+				container.PortSummary{IP: netip.MustParseAddr("0.0.0.0"), PrivatePort: 49200, PublicPort: 49200, Type: "udp"},
 			)},
 		},
 		{
 			name:    "the app's container publishes the port on another ip",
 			sockets: []hostSocket{listener("0.0.0.0", 8890)},
 			running: []container.Summary{appContainer("noray",
-				container.Port{IP: "127.0.0.1", PrivatePort: 8890, PublicPort: 8890, Type: "tcp"},
+				container.PortSummary{IP: netip.MustParseAddr("127.0.0.1"), PrivatePort: 8890, PublicPort: 8890, Type: "tcp"},
 			)},
 			wantErr: "host port 8890/tcp from '8890:8890' is already in use",
 		},
@@ -170,7 +171,7 @@ func TestFindHostSocketConflict(t *testing.T) {
 			name:    "another app's container does not exempt the socket",
 			sockets: []hostSocket{listener("0.0.0.0", 8890)},
 			running: []container.Summary{appContainer("web",
-				container.Port{IP: "0.0.0.0", PrivatePort: 8890, PublicPort: 8890, Type: "tcp"},
+				container.PortSummary{IP: netip.MustParseAddr("0.0.0.0"), PrivatePort: 8890, PublicPort: 8890, Type: "tcp"},
 			)},
 			wantErr: "host port 8890/tcp from '8890:8890' is already in use",
 		},

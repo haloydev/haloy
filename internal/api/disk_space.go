@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/docker/docker/api/types/system"
 	"github.com/haloydev/haloy/internal/apitypes"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
@@ -18,6 +17,7 @@ import (
 	"github.com/haloydev/haloy/internal/helpers"
 	"github.com/haloydev/haloy/internal/layerstore"
 	"github.com/haloydev/haloy/internal/logging"
+	"github.com/moby/moby/client"
 	"golang.org/x/sys/unix"
 )
 
@@ -28,7 +28,7 @@ type diskSpaceProbe interface {
 }
 
 type dockerInfoProvider interface {
-	Info(ctx context.Context) (system.Info, error)
+	Info(ctx context.Context, options client.InfoOptions) (client.SystemInfoResult, error)
 	Close() error
 }
 
@@ -298,14 +298,14 @@ func layeredUploadDiskSpaceRequirements(ctx context.Context, cli dockerInfoProvi
 }
 
 func dockerRootDir(ctx context.Context, cli dockerInfoProvider) (string, error) {
-	dockerInfo, err := cli.Info(ctx)
+	dockerInfo, err := cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return "", fmt.Errorf("read Docker info: %w", err)
 	}
-	if dockerInfo.DockerRootDir == "" {
+	if dockerInfo.Info.DockerRootDir == "" {
 		return "", fmt.Errorf("docker root directory is empty")
 	}
-	return dockerInfo.DockerRootDir, nil
+	return dockerInfo.Info.DockerRootDir, nil
 }
 
 func layerStoragePath() (string, error) {

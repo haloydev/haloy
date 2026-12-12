@@ -11,12 +11,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
-	"github.com/docker/docker/api/types/registry"
-	"github.com/docker/docker/client"
 	"github.com/haloydev/haloy/internal/config"
+	"github.com/moby/moby/api/pkg/authconfig"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 func getRegistryAuthString(imageConfig *config.Image) (string, error) {
@@ -30,7 +28,7 @@ func getRegistryAuthString(imageConfig *config.Image) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	authStr, err := registry.EncodeAuthConfig(authConfig)
+	authStr, err := authconfig.Encode(authConfig)
 	if err != nil {
 		return "", fmt.Errorf("failed to encode auth config for %s: %w", authConfig.ServerAddress, err)
 	}
@@ -180,7 +178,7 @@ func EnsureImageUpToDate(ctx context.Context, cli *client.Client, logger *slog.L
 	}
 
 	if localExists {
-		remote, err := cli.DistributionInspect(ctx, imageRef, registryAuth)
+		remote, err := cli.DistributionInspect(ctx, imageRef, client.DistributionInspectOptions{EncodedRegistryAuth: registryAuth})
 		if err != nil {
 			if isDockerHubImage(imageConfig) && isDockerHubPullRateLimitError(err) {
 				logger.Warn("Failed to check Docker Hub for image updates due to rate limits; using local image", "image", normalizedPullRef(imageConfig), "error", err)
@@ -212,16 +210,14 @@ func EnsureImageUpToDate(ctx context.Context, cli *client.Client, logger *slog.L
 		logger.Warn("Pulling Docker Hub image without registry credentials; this may hit Docker Hub anonymous pull limits", "image", imageRef)
 	}
 
-	r, err := cli.ImagePull(ctx, imageRef, image.PullOptions{
+	r, err := cli.ImagePull(ctx, imageRef, client.ImagePullOptions{
 		RegistryAuth: registryAuth,
 	})
 	if err != nil {
 		return formatImagePullError(imageRef, imageConfig, err)
 	}
-	defer r.Close()
-	// drain stream
-	if _, err := io.Copy(io.Discard, r); err != nil {
-		return fmt.Errorf("error reading pull response: %w", err)
+	if err := r.Wait(ctx); err != nil {
+		return formatImagePullError(imageRef, imageConfig, err)
 	}
 	logger.Debug("Successfully pulled image", "image", imageRef)
 	return nil
@@ -229,10 +225,11 @@ func EnsureImageUpToDate(ctx context.Context, cli *client.Client, logger *slog.L
 
 // PruneImages removes dangling (unused) Docker images and returns the amount of space reclaimed.
 func PruneImages(ctx context.Context, cli *client.Client, logger *slog.Logger) (uint64, error) {
-	report, err := cli.ImagesPrune(ctx, filters.Args{})
+	result, err := cli.ImagePrune(ctx, client.ImagePruneOptions{})
 	if err != nil {
 		return 0, fmt.Errorf("failed to prune images: %w", err)
 	}
+	report := result.Report
 	if len(report.ImagesDeleted) > 0 {
 		logger.Info("Pruned images", "count", len(report.ImagesDeleted), "bytes_reclaimed", report.SpaceReclaimed)
 	}
@@ -354,8 +351,8 @@ func PlanImagePrune(ctx context.Context, cli *client.Client, appName, ignoreDepl
 	}
 
 	// List all images for the app that match the format appName:<deploymentID>.
-	images, err := cli.ImageList(ctx, image.ListOptions{
-		Filters: filters.NewArgs(filters.Arg("reference", appName+":*")),
+	images, err := cli.ImageList(ctx, client.ImageListOptions{
+		Filters: make(client.Filters).Add("reference", appName+":*"),
 	})
 	if err != nil {
 		return ImagePrunePlan{}, fmt.Errorf("failed to list images for %s: %w", appName, err)
@@ -377,7 +374,7 @@ func PlanImagePrune(ctx context.Context, cli *client.Client, appName, ignoreDepl
 	// Build a candidate list of removable image tags.
 	// Only consider tags that are not ":latest" and that start with the appName prefix.
 	var candidates []removableImageTag
-	for _, img := range images {
+	for _, img := range images.Items {
 		for _, tag := range img.RepoTags {
 			// Skip the "latest" and ignoreDeploymentID tag and any tag not matching the expected format.
 			if strings.HasSuffix(tag, ":latest") || strings.HasSuffix(tag, ":"+ignoreDeploymentID) || !strings.HasPrefix(tag, appName+":") {
@@ -411,7 +408,7 @@ func PlanImagePrune(ctx context.Context, cli *client.Client, appName, ignoreDepl
 func ExecuteImagePrunePlan(ctx context.Context, cli *client.Client, logger *slog.Logger, plan ImagePrunePlan) error {
 	var errs []error
 	for _, cand := range plan.Tags {
-		if _, err := cli.ImageRemove(ctx, cand.Tag, image.RemoveOptions{Force: true, PruneChildren: false}); err != nil {
+		if _, err := cli.ImageRemove(ctx, cand.Tag, client.ImageRemoveOptions{Force: true, PruneChildren: false}); err != nil {
 			logger.Error("Failed to remove image tag", "tag", cand.Tag, "error", err)
 			errs = append(errs, fmt.Errorf("%s: %w", cand.Tag, err))
 		} else {
@@ -442,10 +439,10 @@ func LoadImageFromTar(ctx context.Context, cli *client.Client, tarPath string) e
 	if err != nil {
 		return fmt.Errorf("failed to load image: %w", err)
 	}
-	defer response.Body.Close()
+	defer response.Close()
 
 	// Read and parse the JSON response
-	body, err := io.ReadAll(response.Body)
+	body, err := io.ReadAll(response)
 	if err != nil {
 		return fmt.Errorf("failed to read load response: %w", err)
 	}

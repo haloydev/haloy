@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	dockerregistry "github.com/docker/docker/api/types/registry"
 	"github.com/haloydev/haloy/internal/config"
+	dockerregistry "github.com/moby/moby/api/types/registry"
+	"github.com/moby/moby/client"
 )
 
 const dockerHubAuthServerAddress = "https://index.docker.io/v1/"
@@ -48,7 +49,11 @@ func VerifyRegistryLogin(ctx context.Context, auth config.RegistryAuth) error {
 	}
 	defer cli.Close()
 
-	if _, err := cli.RegistryLogin(ctx, authConfig); err != nil {
+	if _, err := cli.RegistryLogin(ctx, client.RegistryLoginOptions{
+		Username:      authConfig.Username,
+		Password:      authConfig.Password,
+		ServerAddress: authConfig.ServerAddress,
+	}); err != nil {
 		return fmt.Errorf("docker login to %s failed: %w", config.NormalizeRegistryServer(auth.Server), err)
 	}
 	return nil

@@ -12,10 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/system"
 	"github.com/haloydev/haloy/internal/apitypes"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
+	"github.com/moby/moby/api/types/system"
+	"github.com/moby/moby/client"
 )
 
 type fakeDiskSpaceProbe struct {
@@ -34,8 +35,8 @@ type fakeDockerInfoClient struct {
 	rootDir string
 }
 
-func (f fakeDockerInfoClient) Info(context.Context) (system.Info, error) {
-	return system.Info{DockerRootDir: f.rootDir}, nil
+func (f fakeDockerInfoClient) Info(context.Context, client.InfoOptions) (client.SystemInfoResult, error) {
+	return client.SystemInfoResult{Info: system.Info{DockerRootDir: f.rootDir}}, nil
 }
 
 func (f fakeDockerInfoClient) Close() error {

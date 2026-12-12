@@ -1,11 +1,12 @@
 package haloyd
 
 import (
+	"net/netip"
 	"testing"
 
-	"github.com/docker/go-connections/nat"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
+	"github.com/moby/moby/api/types/network"
 )
 
 func TestUpdateDeploymentsTracksFailedDeployments(t *testing.T) {
@@ -211,56 +212,56 @@ func TestRemovedDeploymentNotTrackedAsFailedWhenReplacementUsesAlias(t *testing.
 }
 
 func TestContainerPortValidationIgnoresPublishedPorts(t *testing.T) {
-	published := nat.PortMap{
-		"5432/tcp":  {{HostIP: "127.0.0.1", HostPort: "5432"}},
-		"49152/udp": {{HostPort: "49152"}},
+	published := network.PortMap{
+		network.MustParsePort("5432/tcp"):  {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: "5432"}},
+		network.MustParsePort("49152/udp"): {{HostPort: "49152"}},
 	}
 
 	tests := []struct {
 		name      string
-		exposed   nat.PortSet
-		bindings  nat.PortMap
+		exposed   network.PortSet
+		bindings  network.PortMap
 		labelPort string
 		want      bool
 	}{
 		{
 			name:      "image without EXPOSE whose published ports are exposed",
-			exposed:   nat.PortSet{"5432/tcp": {}, "49152/udp": {}},
+			exposed:   network.PortSet{network.MustParsePort("5432/tcp"): {}, network.MustParsePort("49152/udp"): {}},
 			bindings:  published,
 			labelPort: "3000",
 			want:      true,
 		},
 		{
 			name:      "image EXPOSE matches the http port",
-			exposed:   nat.PortSet{"3000/tcp": {}, "5432/tcp": {}, "49152/udp": {}},
+			exposed:   network.PortSet{network.MustParsePort("3000/tcp"): {}, network.MustParsePort("5432/tcp"): {}, network.MustParsePort("49152/udp"): {}},
 			bindings:  published,
 			labelPort: "3000",
 			want:      true,
 		},
 		{
 			name:      "image EXPOSE of another port still mismatches",
-			exposed:   nat.PortSet{"80/tcp": {}, "5432/tcp": {}, "49152/udp": {}},
+			exposed:   network.PortSet{network.MustParsePort("80/tcp"): {}, network.MustParsePort("5432/tcp"): {}, network.MustParsePort("49152/udp"): {}},
 			bindings:  published,
 			labelPort: "3000",
 			want:      false,
 		},
 		{
 			name:      "http port also published alongside another image EXPOSE",
-			exposed:   nat.PortSet{"3000/tcp": {}, "9090/tcp": {}},
-			bindings:  nat.PortMap{"3000/tcp": {{HostIP: "127.0.0.1", HostPort: "3000"}}},
+			exposed:   network.PortSet{network.MustParsePort("3000/tcp"): {}, network.MustParsePort("9090/tcp"): {}},
+			bindings:  network.PortMap{network.MustParsePort("3000/tcp"): {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: "3000"}}},
 			labelPort: "3000",
 			want:      true,
 		},
 		{
 			name:      "udp published port with same number does not satisfy http port when another port is exposed",
-			exposed:   nat.PortSet{"3000/udp": {}, "80/tcp": {}},
-			bindings:  nat.PortMap{"3000/udp": {{HostPort: "3000"}}},
+			exposed:   network.PortSet{network.MustParsePort("3000/udp"): {}, network.MustParsePort("80/tcp"): {}},
+			bindings:  network.PortMap{network.MustParsePort("3000/udp"): {{HostPort: "3000"}}},
 			labelPort: "3000",
 			want:      false,
 		},
 		{
 			name:      "no published ports",
-			exposed:   nat.PortSet{"80/tcp": {}},
+			exposed:   network.PortSet{network.MustParsePort("80/tcp"): {}},
 			labelPort: "3000",
 			want:      false,
 		},

@@ -8,8 +8,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/docker/docker/api/types/events"
 	"github.com/haloydev/haloy/internal/config"
+	"github.com/moby/moby/api/types/events"
 )
 
 func testEvent(action events.Action, deploymentID string) ContainerEvent {

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"runtime"
 	"runtime/pprof"
@@ -17,8 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
+	"github.com/haloydev/haloy/internal/constants"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 func newTunnelTestServer(t *testing.T, policy TunnelPolicy) *APIServer {
@@ -169,7 +171,7 @@ func TestTunnelContainerIPUsesDefaultOrSingleCustomNetwork(t *testing.T) {
 	info := container.InspectResponse{
 		NetworkSettings: &container.NetworkSettings{
 			Networks: map[string]*network.EndpointSettings{
-				"custom": {IPAddress: "172.20.0.5"},
+				"custom": {IPAddress: netip.MustParseAddr("172.20.0.5")},
 			},
 		},
 	}
@@ -179,6 +181,17 @@ func TestTunnelContainerIPUsesDefaultOrSingleCustomNetwork(t *testing.T) {
 	}
 	if ip != "172.20.0.5" {
 		t.Fatalf("IP = %q, want custom network address", ip)
+	}
+
+	nets := info.NetworkSettings.Networks
+	nets[constants.DockerNetwork] = &network.EndpointSettings{GlobalIPv6Address: netip.MustParseAddr("2001:db8::1")}
+	if ip, err := tunnelContainerIP(info, false); err != nil || ip != "2001:db8::1" {
+		t.Fatalf("expected preferred network IPv6 address, got %q, %v", ip, err)
+	}
+	nets[constants.DockerNetwork] = &network.EndpointSettings{}
+	nets["custom"] = nil
+	if _, err := tunnelContainerIP(info, false); err == nil {
+		t.Fatal("expected an error for missing network addresses")
 	}
 
 	hostIP, err := tunnelContainerIP(container.InspectResponse{}, true)

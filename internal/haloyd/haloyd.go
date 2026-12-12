@@ -14,9 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/docker/docker/api/types/events"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
 	"github.com/haloydev/haloy/internal/api"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
@@ -27,6 +24,8 @@ import (
 	"github.com/haloydev/haloy/internal/logging"
 	"github.com/haloydev/haloy/internal/proxyclient"
 	"github.com/haloydev/haloy/internal/storage"
+	"github.com/moby/moby/api/types/events"
+	"github.com/moby/moby/client"
 )
 
 const (
@@ -398,7 +397,7 @@ func Run(debug bool) {
 // re-subscribing until ctx is cancelled: after any stream error the Docker
 // client closes the stream, and haloyd must never run without an event source.
 func listenForDockerEvents(ctx context.Context, cli *client.Client, eventsChan chan ContainerEvent, errorsChan chan error, resyncChan chan struct{}, logger *slog.Logger) {
-	filterArgs := filters.NewArgs()
+	filterArgs := make(client.Filters)
 	filterArgs.Add("type", "container")
 	// Only receive events for containers managed by haloy.
 	filterArgs.Add("label", config.LabelAppName)
@@ -412,17 +411,17 @@ func listenForDockerEvents(ctx context.Context, cli *client.Client, eventsChan c
 		"kill":    {},
 	}
 
-	eventOptions := events.ListOptions{
+	eventOptions := client.EventsListOptions{
 		Filters: filterArgs,
 	}
 
-	eventStream, errs := cli.Events(ctx, eventOptions)
+	stream := cli.Events(ctx, eventOptions)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case event := <-eventStream:
+		case event := <-stream.Messages:
 			if _, ok := allowedActions[string(event.Action)]; !ok {
 				continue
 			}
@@ -441,7 +440,7 @@ func listenForDockerEvents(ctx context.Context, cli *client.Client, eventsChan c
 				Event:  event,
 				Labels: labels,
 			}
-		case err := <-errs:
+		case err := <-stream.Err:
 			if ctx.Err() != nil {
 				return
 			}
@@ -455,7 +454,7 @@ func listenForDockerEvents(ctx context.Context, cli *client.Client, eventsChan c
 				return
 			case <-time.After(eventsReconnectDelay):
 			}
-			eventStream, errs = cli.Events(ctx, eventOptions)
+			stream = cli.Events(ctx, eventOptions)
 
 			// Events during the gap are lost; ask the main loop to resync.
 			select {
@@ -472,7 +471,7 @@ func listenForDockerEvents(ctx context.Context, cli *client.Client, eventsChan c
 // are not lost.
 func labelsForEvent(ctx context.Context, cli *client.Client, event events.Message, logger *slog.Logger) *config.ContainerLabels {
 	labelSource := event.Actor.Attributes
-	if container, err := cli.ContainerInspect(ctx, event.Actor.ID); err == nil {
+	if container, err := docker.InspectContainer(ctx, cli, event.Actor.ID); err == nil {
 		labelSource = container.Config.Labels
 	} else {
 		logger.Debug("Could not inspect container for event, using event labels",

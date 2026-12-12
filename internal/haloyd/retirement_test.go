@@ -5,21 +5,33 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/network"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/healthcheck"
 	"github.com/haloydev/haloy/internal/proxyclient"
 	"github.com/haloydev/haloy/internal/proxywire"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 func summary(app, id, name, state, ip string) container.Summary {
-	return container.Summary{ID: name, State: state, Labels: map[string]string{config.LabelAppName: app, config.LabelDeploymentID: id}, NetworkSettings: &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{constants.DockerNetwork: {IPAddress: ip}}}}
+	var addr netip.Addr
+	if ip != "" {
+		addr = netip.MustParseAddr(ip)
+	}
+	return container.Summary{
+		ID:     name,
+		State:  container.ContainerState(state),
+		Labels: map[string]string{config.LabelAppName: app, config.LabelDeploymentID: id},
+		NetworkSettings: &container.NetworkSettingsSummary{
+			Networks: map[string]*network.EndpointSettings{constants.DockerNetwork: {IPAddress: addr}},
+		},
+	}
 }
 
 func TestPlanRetirement(t *testing.T) {

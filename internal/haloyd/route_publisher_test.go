@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/healthcheck"
 	"github.com/haloydev/haloy/internal/proxy"
 	"github.com/haloydev/haloy/internal/proxywire"
+	"github.com/moby/moby/api/types/container"
 )
 
 func TestContestedCanonicalCannotAuthorizeRetirement(t *testing.T) {

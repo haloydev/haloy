@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/docker"
 	"github.com/haloydev/haloy/internal/helpers"
+	"github.com/moby/moby/api/types/container"
 )
 
 const tunnelTargetDialTimeout = 10 * time.Second
@@ -252,7 +252,7 @@ func (s *APIServer) resolveTunnelTarget(ctx context.Context, appName, containerI
 		return tunnelTarget{}, err
 	}
 
-	containerInfo, err := cli.ContainerInspect(ctx, targetContainerID)
+	containerInfo, err := docker.InspectContainer(ctx, cli, targetContainerID)
 	if err != nil {
 		return tunnelTarget{}, tunnelError(http.StatusInternalServerError, "Failed to inspect container", err)
 	}
@@ -334,11 +334,11 @@ func tunnelContainerIP(containerInfo container.InspectResponse, hostNetwork bool
 
 	networks := containerInfo.NetworkSettings.Networks
 	if endpoint := networks[constants.DockerNetwork]; endpoint != nil {
-		if endpoint.IPAddress != "" {
-			return endpoint.IPAddress, nil
+		if endpoint.IPAddress.IsValid() {
+			return endpoint.IPAddress.String(), nil
 		}
-		if endpoint.GlobalIPv6Address != "" {
-			return endpoint.GlobalIPv6Address, nil
+		if endpoint.GlobalIPv6Address.IsValid() {
+			return endpoint.GlobalIPv6Address.String(), nil
 		}
 	}
 
@@ -347,12 +347,12 @@ func tunnelContainerIP(containerInfo container.InspectResponse, hostNetwork bool
 		if endpoint == nil {
 			continue
 		}
-		if endpoint.IPAddress != "" {
-			candidates = append(candidates, endpoint.IPAddress)
+		if endpoint.IPAddress.IsValid() {
+			candidates = append(candidates, endpoint.IPAddress.String())
 			continue
 		}
-		if endpoint.GlobalIPv6Address != "" {
-			candidates = append(candidates, endpoint.GlobalIPv6Address)
+		if endpoint.GlobalIPv6Address.IsValid() {
+			candidates = append(candidates, endpoint.GlobalIPv6Address.String())
 		}
 	}
 	switch len(candidates) {

@@ -31,7 +31,7 @@ Haloy helps you deploy apps with:
 
 ### Prerequisites
 
-- **Server**: Any modern Linux server
+- **Server**: A Linux server with Docker Engine API 1.40 or later (Docker Engine 19.03+). The installer sets up Docker if needed.
 - **Local**: Docker for building your app
 - **Domain**: A domain or subdomain pointing to your server for secure API access
 

@@ -8,14 +8,14 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/client"
-	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/containerd/errdefs"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/healthcheck"
 	"github.com/haloydev/haloy/internal/helpers"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
 )
 
 type ContainerRunResult struct {
@@ -81,14 +81,18 @@ func RunContainer(ctx context.Context, cli *client.Client, deploymentID, imageRe
 			containerName += fmt.Sprintf("-r%d", i+1)
 		}
 
-		createResponse, err := cli.ContainerCreate(ctx, containerConfig, hostConfig, nil, nil, containerName)
+		createResponse, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
+			Name:       containerName,
+			Config:     containerConfig,
+			HostConfig: hostConfig,
+		})
 		if err != nil {
 			return result, fmt.Errorf("failed to create container: %w", err)
 		}
 
-		if err := cli.ContainerStart(ctx, createResponse.ID, container.StartOptions{}); err != nil {
+		if _, err := cli.ContainerStart(ctx, createResponse.ID, client.ContainerStartOptions{}); err != nil {
 			// Remove the container so it is not left in the created state.
-			if removeErr := cli.ContainerRemove(ctx, createResponse.ID, container.RemoveOptions{Force: true}); removeErr != nil {
+			if _, removeErr := cli.ContainerRemove(ctx, createResponse.ID, client.ContainerRemoveOptions{Force: true}); removeErr != nil {
 				return result, fmt.Errorf("failed to start container: %w (and failed to remove it: %v)", err, removeErr)
 			}
 			return result, fmt.Errorf("failed to start container: %w", err)
@@ -243,17 +247,17 @@ func stopContainersConcurrent(ctx context.Context, cli *client.Client, logger *s
 }
 
 func stopSingleContainer(ctx context.Context, cli *client.Client, logger *slog.Logger, containerID string) error {
-	stopOptions := container.StopOptions{Timeout: new(20)}
+	stopOptions := client.ContainerStopOptions{Timeout: new(20)}
 
-	err := cli.ContainerStop(ctx, containerID, stopOptions)
-	if err == nil || client.IsErrNotFound(err) {
+	_, err := cli.ContainerStop(ctx, containerID, stopOptions)
+	if err == nil || errdefs.IsNotFound(err) {
 		return nil
 	}
 
 	logger.Warn("Graceful stop failed, attempting force kill", "container_id", helpers.SafeIDPrefix(containerID), "error", err)
 
-	killErr := cli.ContainerKill(ctx, containerID, "SIGKILL")
-	if killErr != nil && !client.IsErrNotFound(killErr) {
+	_, killErr := cli.ContainerKill(ctx, containerID, client.ContainerKillOptions{Signal: "SIGKILL"})
+	if killErr != nil && !errdefs.IsNotFound(killErr) {
 		return fmt.Errorf("both stop and kill failed - stop: %v, kill: %v", err, killErr)
 	}
 
@@ -306,9 +310,9 @@ func RemoveContainersByDeploymentID(ctx context.Context, cli *client.Client, log
 
 func removeContainerList(ctx context.Context, cli *client.Client, logger *slog.Logger, containers []container.Summary) (removedIDs []string, err error) {
 	for _, containerInfo := range containers {
-		err := cli.ContainerRemove(ctx, containerInfo.ID, container.RemoveOptions{Force: true})
+		_, err := cli.ContainerRemove(ctx, containerInfo.ID, client.ContainerRemoveOptions{Force: true})
 		if err != nil {
-			if client.IsErrNotFound(err) {
+			if errdefs.IsNotFound(err) {
 				continue
 			}
 			return removedIDs, fmt.Errorf("failed to remove container %s: %w", helpers.SafeIDPrefix(containerInfo.ID), err)
@@ -321,6 +325,12 @@ func removeContainerList(ctx context.Context, cli *client.Client, logger *slog.L
 	return removedIDs, nil
 }
 
+// InspectContainer returns the decoded container details without the raw API response.
+func InspectContainer(ctx context.Context, cli *client.Client, id string) (container.InspectResponse, error) {
+	result, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	return result.Container, err
+}
+
 // HealthCheckContainer performs health checks on a container and returns its IP address on success.
 // It accepts a pre-fetched container.InspectResponse but will re-inspect if needed.
 // The function checks:
@@ -330,7 +340,7 @@ func removeContainerList(ctx context.Context, cli *client.Client, logger *slog.L
 // 4. Container has a valid IP on the haloy network
 func HealthCheckContainer(ctx context.Context, cli *client.Client, logger *slog.Logger, containerID string, containerInfo container.InspectResponse) HealthCheckResult {
 	// Re-inspect container to get fresh state (the passed containerInfo may be stale)
-	freshInfo, err := cli.ContainerInspect(ctx, containerID)
+	freshInfo, err := InspectContainer(ctx, cli, containerID)
 	if err != nil {
 		return HealthCheckResult{Err: fmt.Errorf("failed to inspect container: %w", err)}
 	}
@@ -374,7 +384,7 @@ func HealthCheckContainer(ctx context.Context, cli *client.Client, logger *slog.
 
 			var latestInfo container.InspectResponse
 			for {
-				latestInfo, err = cli.ContainerInspect(healthCtx, containerID)
+				latestInfo, err = InspectContainer(healthCtx, cli, containerID)
 				if err != nil {
 					return HealthCheckResult{Err: fmt.Errorf("failed to re-inspect container: %w", err)}
 				}
@@ -491,13 +501,13 @@ func waitMinReadySeconds(ctx context.Context, cli *client.Client, logger *slog.L
 	case <-time.After(remaining):
 	}
 
-	freshInfo, err := cli.ContainerInspect(ctx, containerID)
+	freshInfo, err := InspectContainer(ctx, cli, containerID)
 	if err != nil {
 		return fmt.Errorf("failed to re-inspect container after min ready wait: %w", err)
 	}
 
 	if freshInfo.State == nil || !freshInfo.State.Running {
-		status := "unknown"
+		status := container.ContainerState("unknown")
 		exitCode := 0
 		if freshInfo.State != nil {
 			status = freshInfo.State.Status
@@ -531,14 +541,14 @@ func waitMinReadySeconds(ctx context.Context, cli *client.Client, logger *slog.L
 //   - A slice of container summaries.
 //   - An error if something went wrong during the container listing.
 func GetAppContainers(ctx context.Context, cli *client.Client, listAll bool, appName string) ([]container.Summary, error) {
-	filterArgs := filters.NewArgs()
+	filterArgs := make(client.Filters)
 	if appName != "" {
 		filterArgs.Add("label", fmt.Sprintf("%s=%s", config.LabelAppName, appName))
 	} else {
 		// Filter by presence of LabelAppName to identify Haloy-managed containers
 		filterArgs.Add("label", config.LabelAppName)
 	}
-	containerList, err := cli.ContainerList(ctx, container.ListOptions{
+	containerList, err := cli.ContainerList(ctx, client.ContainerListOptions{
 		Filters: filterArgs,
 		All:     listAll,
 	})
@@ -550,10 +560,10 @@ func GetAppContainers(ctx context.Context, cli *client.Client, listAll bool, app
 		}
 	}
 
-	return containerList, nil
+	return containerList.Items, nil
 }
 
-// ContainerNetworkInfo extracts the container's IP address
+// ContainerNetworkIP returns the running container's address on the named network.
 func ContainerNetworkIP(containerInfo container.InspectResponse, networkName string) (string, error) {
 	if containerInfo.State == nil {
 		return "", fmt.Errorf("container state is nil")
@@ -567,7 +577,11 @@ func ContainerNetworkIP(containerInfo container.InspectResponse, networkName str
 		return "", fmt.Errorf("container is not running (status: %s, exit code: %d)", containerInfo.State.Status, exitCode)
 	}
 
-	if _, exists := containerInfo.NetworkSettings.Networks[networkName]; !exists {
+	if containerInfo.NetworkSettings == nil {
+		return "", fmt.Errorf("container network settings are missing")
+	}
+	endpoint := containerInfo.NetworkSettings.Networks[networkName]
+	if endpoint == nil {
 		var availableNetworks []string
 		for netName := range containerInfo.NetworkSettings.Networks {
 			availableNetworks = append(availableNetworks, netName)
@@ -575,12 +589,11 @@ func ContainerNetworkIP(containerInfo container.InspectResponse, networkName str
 		return "", fmt.Errorf("container not connected to network '%s'. Container is using: %v", networkName, availableNetworks)
 	}
 
-	ipAddress := containerInfo.NetworkSettings.Networks[networkName].IPAddress
-	if ipAddress == "" {
+	if !endpoint.IPAddress.IsValid() {
 		return "", fmt.Errorf("container has no IP address on network '%s'", networkName)
 	}
 
-	return ipAddress, nil
+	return endpoint.IPAddress.String(), nil
 }
 
 // checkImagePlatformCompatibility verifies the image platform matches the host
@@ -590,13 +603,13 @@ func checkImagePlatformCompatibility(ctx context.Context, cli *client.Client, im
 		return fmt.Errorf("failed to inspect image %s: %w", imageRef, err)
 	}
 
-	hostInfo, err := cli.Info(ctx)
+	hostInfo, err := cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to get host info: %w", err)
 	}
 
 	imagePlatform := imageInspect.Architecture
-	hostPlatform := hostInfo.Architecture
+	hostPlatform := hostInfo.Info.Architecture
 
 	platformMap := map[string]string{
 		"x86_64":  "amd64",
@@ -624,17 +637,17 @@ func checkImagePlatformCompatibility(ctx context.Context, cli *client.Client, im
 
 // ExecInContainer executes a command in a running container and returns the output.
 func ExecInContainer(ctx context.Context, cli *client.Client, containerID string, cmd []string) (stdout, stderr string, exitCode int, err error) {
-	execConfig := container.ExecOptions{
+	execConfig := client.ExecCreateOptions{
 		AttachStdout: true,
 		AttachStderr: true,
 		Cmd:          cmd,
 	}
-	execID, err := cli.ContainerExecCreate(ctx, containerID, execConfig)
+	execID, err := cli.ExecCreate(ctx, containerID, execConfig)
 	if err != nil {
 		return "", "", 1, fmt.Errorf("failed to create exec: %w", err)
 	}
 
-	resp, err := cli.ContainerExecAttach(ctx, execID.ID, container.ExecAttachOptions{})
+	resp, err := cli.ExecAttach(ctx, execID.ID, client.ExecAttachOptions{})
 	if err != nil {
 		return "", "", 1, fmt.Errorf("failed to attach to exec: %w", err)
 	}
@@ -646,7 +659,7 @@ func ExecInContainer(ctx context.Context, cli *client.Client, containerID string
 		return "", "", 1, fmt.Errorf("failed to read exec output: %w", err)
 	}
 	// Get the exit code
-	inspectResp, err := cli.ContainerExecInspect(ctx, execID.ID)
+	inspectResp, err := cli.ExecInspect(ctx, execID.ID, client.ExecInspectOptions{})
 	if err != nil {
 		return stdoutBuf.String(), stderrBuf.String(), 1, fmt.Errorf("failed to inspect exec: %w", err)
 	}
@@ -663,7 +676,7 @@ func StreamContainerLogs(ctx context.Context, cli *client.Client, containerID st
 		tail = 100
 	}
 
-	options := container.LogsOptions{
+	options := client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Follow:     follow,
@@ -723,7 +736,7 @@ func GetContainerLogs(ctx context.Context, cli *client.Client, containerID strin
 		tailLines = 100
 	}
 
-	options := container.LogsOptions{
+	options := client.ContainerLogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Tail:       fmt.Sprintf("%d", tailLines),
@@ -764,11 +777,11 @@ func GetContainerLogs(ctx context.Context, cli *client.Client, containerID strin
 func waitForContainerExited(ctx context.Context, cli *client.Client, containerID string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var lastStatus string = "unknown"
+	lastStatus := container.ContainerState("unknown")
 	// Check immediately before starting ticker
-	containerInfo, err := cli.ContainerInspect(ctx, containerID)
+	containerInfo, err := InspectContainer(ctx, cli, containerID)
 	if err != nil {
-		if client.IsErrNotFound(err) {
+		if errdefs.IsNotFound(err) {
 			return nil
 		}
 		return fmt.Errorf("failed to inspect container %s: %w", helpers.SafeIDPrefix(containerID), err)
@@ -787,9 +800,9 @@ func waitForContainerExited(ctx context.Context, cli *client.Client, containerID
 			return fmt.Errorf("timeout waiting for container %s to exit (current status: %s)",
 				helpers.SafeIDPrefix(containerID), lastStatus)
 		case <-ticker.C:
-			containerInfo, err = cli.ContainerInspect(ctx, containerID)
+			containerInfo, err = InspectContainer(ctx, cli, containerID)
 			if err != nil {
-				if client.IsErrNotFound(err) {
+				if errdefs.IsNotFound(err) {
 					return nil
 				}
 				continue
@@ -804,7 +817,7 @@ func waitForContainerExited(ctx context.Context, cli *client.Client, containerID
 	}
 }
 
-func isStoppedStatus(status string) bool {
+func isStoppedStatus(status container.ContainerState) bool {
 	return status == "exited" || status == "created" || status == "dead"
 }
 
@@ -815,9 +828,9 @@ func verifyContainerRemoved(ctx context.Context, cli *client.Client, containerID
 	defer cancel()
 
 	// Check immediately before starting ticker
-	_, err := cli.ContainerInspect(ctx, containerID)
+	_, err := InspectContainer(ctx, cli, containerID)
 	if err != nil {
-		if client.IsErrNotFound(err) {
+		if errdefs.IsNotFound(err) {
 			return nil
 		}
 		return fmt.Errorf("failed to inspect container %s: %w", helpers.SafeIDPrefix(containerID), err)
@@ -831,9 +844,9 @@ func verifyContainerRemoved(ctx context.Context, cli *client.Client, containerID
 			return fmt.Errorf("timeout waiting for container %s to be removed",
 				helpers.SafeIDPrefix(containerID))
 		case <-ticker.C:
-			_, err := cli.ContainerInspect(ctx, containerID)
+			_, err := InspectContainer(ctx, cli, containerID)
 			if err != nil {
-				if client.IsErrNotFound(err) {
+				if errdefs.IsNotFound(err) {
 					return nil
 				}
 				// Transient error, continue polling

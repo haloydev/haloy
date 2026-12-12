@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
+	"github.com/moby/moby/api/types/container"
 )
 
 type routePublisher struct {
@@ -105,11 +105,11 @@ func (p *routePublisher) serving(app, id string, containers []container.Summary)
 			continue
 		}
 		net := c.NetworkSettings.Networks[constants.DockerNetwork]
-		if net == nil || net.IPAddress == "" {
+		if net == nil || !net.IPAddress.IsValid() {
 			continue
 		}
 		for _, i := range d.Instances {
-			if i.ContainerID == c.ID && i.IP == net.IPAddress {
+			if i.ContainerID == c.ID && i.IP == net.IPAddress.String() {
 				return true
 			}
 		}

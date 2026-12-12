@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 )
 
 func TestStopDisappearingContainer(t *testing.T) {
@@ -32,7 +32,7 @@ func TestStopDisappearingContainer(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
-			cli, err := client.NewClientWithOpts(client.WithHost("tcp://"+strings.TrimPrefix(server.URL, "http://")), client.WithVersion("1.47"))
+			cli, err := client.New(client.WithHost("tcp://"+strings.TrimPrefix(server.URL, "http://")), client.WithAPIVersion("1.47"))
 			if err != nil {
 				t.Fatal(err)
 			}

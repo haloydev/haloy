@@ -8,14 +8,14 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/docker"
 	"github.com/haloydev/haloy/internal/healthcheck"
 	"github.com/haloydev/haloy/internal/helpers"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 type DeploymentInstance struct {
@@ -83,7 +83,7 @@ func (dm *DeploymentManager) DiscoverContainers(ctx context.Context, logger *slo
 	}
 
 	for _, containerSummary := range containers {
-		containerInfo, err := dm.cli.ContainerInspect(ctx, containerSummary.ID)
+		containerInfo, err := docker.InspectContainer(ctx, dm.cli, containerSummary.ID)
 		if err != nil {
 			logger.Debug("Failed to inspect container", "container_id", containerSummary.ID, "error", err)
 			failed = append(failed, FailedContainer{
@@ -420,11 +420,11 @@ func instancesEqual(a, b []DeploymentInstance) bool {
 // container's published ports. Docker publishes only exposed ports, so the
 // target's published container ports are exposed too, but they say nothing
 // about which port serves HTTP.
-func declaredExposedPorts(exposedPorts nat.PortSet, portBindings nat.PortMap) nat.PortSet {
+func declaredExposedPorts(exposedPorts network.PortSet, portBindings network.PortMap) network.PortSet {
 	if len(portBindings) == 0 {
 		return exposedPorts
 	}
-	declared := make(nat.PortSet, len(exposedPorts))
+	declared := make(network.PortSet, len(exposedPorts))
 	for port := range exposedPorts {
 		if _, published := portBindings[port]; !published {
 			declared[port] = struct{}{}
@@ -436,7 +436,7 @@ func declaredExposedPorts(exposedPorts nat.PortSet, portBindings nat.PortMap) na
 // validateContainerPort checks if the port specified in labels matches any exposed port on the container.
 // Ports exposed only because they were published via portBindings are ignored unless one of them is the
 // configured TCP HTTP port itself.
-func validateContainerPort(exposedPorts nat.PortSet, portBindings nat.PortMap, labelPort string) bool {
+func validateContainerPort(exposedPorts network.PortSet, portBindings network.PortMap, labelPort string) bool {
 	if labelPort == "" {
 		labelPort = constants.DefaultContainerPort
 	}
@@ -468,7 +468,7 @@ func validateContainerPort(exposedPorts nat.PortSet, portBindings nat.PortMap, l
 }
 
 // exposedPortsAsString returns a string representation of exposed ports for logging
-func exposedPortsAsString(exposedPorts nat.PortSet) string {
+func exposedPortsAsString(exposedPorts network.PortSet) string {
 	if len(exposedPorts) == 0 {
 		return "none"
 	}

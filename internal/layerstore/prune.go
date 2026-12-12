@@ -6,10 +6,9 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/docker/docker/api/types/filters"
-	"github.com/docker/docker/api/types/image"
 	"github.com/haloydev/haloy/internal/docker"
 	"github.com/haloydev/haloy/internal/storage"
+	"github.com/moby/moby/client"
 )
 
 func PruneUnusedLayers(ctx context.Context, db *storage.DB, logger *slog.Logger) (int, int64, error) {
@@ -31,14 +30,14 @@ func PruneUnusedLayers(ctx context.Context, db *storage.DB, logger *slog.Logger)
 
 	neededDigests := make(map[string]struct{})
 	for _, appName := range appNames {
-		images, err := cli.ImageList(ctx, image.ListOptions{
-			Filters: filters.NewArgs(filters.Arg("reference", appName+":*")),
+		images, err := cli.ImageList(ctx, client.ImageListOptions{
+			Filters: make(client.Filters).Add("reference", appName+":*"),
 		})
 		if err != nil {
 			return 0, 0, fmt.Errorf("failed to list images for %s: %w", appName, err)
 		}
 
-		for _, img := range images {
+		for _, img := range images.Items {
 			inspect, err := cli.ImageInspect(ctx, img.ID)
 			if err != nil {
 				logger.Warn("Failed to inspect image, skipping", "imageID", img.ID, "error", err)

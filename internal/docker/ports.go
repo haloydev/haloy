@@ -4,18 +4,19 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strconv"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
-	"github.com/docker/go-connections/nat"
 	"github.com/haloydev/haloy/internal/config"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
 )
 
 // portBindings builds the exposed ports and host bindings for a target's
 // published ports. Docker publishes only exposed ports, so every published
 // container port is exposed as well.
-func portBindings(targetConfig config.TargetConfig) (nat.PortSet, nat.PortMap, error) {
+func portBindings(targetConfig config.TargetConfig) (network.PortSet, network.PortMap, error) {
 	if len(targetConfig.Ports) == 0 {
 		return nil, nil, nil
 	}
@@ -25,17 +26,24 @@ func portBindings(targetConfig config.TargetConfig) (nat.PortSet, nat.PortMap, e
 		return nil, nil, err
 	}
 
-	exposed := make(nat.PortSet, len(published))
-	bindings := make(nat.PortMap, len(published))
+	exposed := make(network.PortSet, len(published))
+	bindings := make(network.PortMap, len(published))
 
 	for _, p := range published {
-		containerPort, err := nat.NewPort(p.Protocol, strconv.Itoa(p.ContainerPort))
-		if err != nil {
-			return nil, nil, err
+		containerPort, ok := network.PortFrom(uint16(p.ContainerPort), network.IPProtocol(p.Protocol))
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid port protocol %q", p.Protocol)
+		}
+		var hostIP netip.Addr
+		if p.HostIP != "" {
+			hostIP, err = netip.ParseAddr(p.HostIP)
+			if err != nil {
+				return nil, nil, fmt.Errorf("invalid binding address: %w", err)
+			}
 		}
 		exposed[containerPort] = struct{}{}
-		bindings[containerPort] = append(bindings[containerPort], nat.PortBinding{
-			HostIP:   p.HostIP,
+		bindings[containerPort] = append(bindings[containerPort], network.PortBinding{
+			HostIP:   hostIP,
 			HostPort: strconv.Itoa(p.HostPort),
 		})
 	}
@@ -59,11 +67,12 @@ func CheckPublishedPortConflicts(ctx context.Context, cli *client.Client, logger
 		return err
 	}
 
-	running, err := cli.ContainerList(ctx, container.ListOptions{})
+	result, err := cli.ContainerList(ctx, client.ContainerListOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to list containers: %w", err)
 	}
 
+	running := result.Items
 	if err := findPortConflict(published, running, targetConfig.Name); err != nil {
 		return err
 	}
@@ -91,8 +100,13 @@ func findPortConflict(published []config.PublishedPort, running []container.Summ
 			if used.PublicPort == 0 {
 				continue
 			}
+			// Docker can omit the host IP for a binding on all interfaces.
+			var hostIP string
+			if used.IP.IsValid() {
+				hostIP = used.IP.String()
+			}
 			for _, p := range published {
-				if p.Protocol == used.Type && p.HostPort == int(used.PublicPort) && config.HostIPsOverlap(p.HostIP, used.IP) {
+				if p.Protocol == used.Type && p.HostPort == int(used.PublicPort) && config.HostIPsOverlap(p.HostIP, hostIP) {
 					return fmt.Errorf("host port %s from '%s' is already published by container %s", p.HostAddr(), p.Raw, containerDisplayName(c))
 				}
 			}

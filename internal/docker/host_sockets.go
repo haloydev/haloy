@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/haloydev/haloy/internal/config"
+	"github.com/moby/moby/api/types/container"
 )
 
 // TCP states in /proc/net/tcp and /proc/net/tcp6.
@@ -221,7 +221,7 @@ func parseProcNetAddr(field string, order binary.ByteOrder) (net.IP, int, error)
 // the current deployment, which a replace deploy stops before starting the
 // new one.
 func findHostSocketConflict(published []config.PublishedPort, sockets []hostSocket, running []container.Summary, appName string) error {
-	var own []container.Port
+	var own []container.PortSummary
 	for _, c := range running {
 		if c.Labels[config.LabelAppName] == appName {
 			own = append(own, c.Ports...)
@@ -256,16 +256,15 @@ func findHostSocketConflict(published []config.PublishedPort, sockets []hostSock
 // ports covers the socket. A port published on all interfaces covers every
 // socket on that port, connections docker-proxy accepted on a specific local
 // address included.
-func publishedByOwnContainer(own []container.Port, s hostSocket) bool {
+func publishedByOwnContainer(own []container.PortSummary, s hostSocket) bool {
 	for _, p := range own {
 		if p.Type != s.Protocol || int(p.PublicPort) != s.Port {
 			continue
 		}
-		ip := net.ParseIP(p.IP)
-		if p.IP == "" || (ip != nil && ip.IsUnspecified()) {
+		if !p.IP.IsValid() || p.IP.IsUnspecified() {
 			return true
 		}
-		if ip != nil && ip.Equal(s.IP) {
+		if s.IP.Equal(net.IP(p.IP.AsSlice())) {
 			return true
 		}
 	}

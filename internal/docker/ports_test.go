@@ -1,12 +1,13 @@
 package docker
 
 import (
+	"net/netip"
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/go-connections/nat"
 	"github.com/haloydev/haloy/internal/config"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 )
 
 func TestPortBindings(t *testing.T) {
@@ -23,19 +24,20 @@ func TestPortBindings(t *testing.T) {
 	t.Run("binds and exposes every published port", func(t *testing.T) {
 		exposed, bindings, err := portBindings(config.TargetConfig{
 			Port:  "8080",
-			Ports: []string{"8890:8890", "9000:8809/udp", "127.0.0.1:8891:8891", "49152-49154:49152-49154/udp"},
+			Ports: []string{"8890:8890", "9000:8809/udp", "127.0.0.1:8891:8891", "[::1]:8892:8892", "49152-49154:49152-49154/udp"},
 		})
 		if err != nil {
 			t.Fatalf("portBindings() unexpected error = %v", err)
 		}
 
-		wantBindings := nat.PortMap{
-			"8890/tcp":  {{HostPort: "8890"}},
-			"8809/udp":  {{HostPort: "9000"}},
-			"8891/tcp":  {{HostIP: "127.0.0.1", HostPort: "8891"}},
-			"49152/udp": {{HostPort: "49152"}},
-			"49153/udp": {{HostPort: "49153"}},
-			"49154/udp": {{HostPort: "49154"}},
+		wantBindings := network.PortMap{
+			network.MustParsePort("8890/tcp"):  {{HostPort: "8890"}},
+			network.MustParsePort("8809/udp"):  {{HostPort: "9000"}},
+			network.MustParsePort("8891/tcp"):  {{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: "8891"}},
+			network.MustParsePort("8892/tcp"):  {{HostIP: netip.MustParseAddr("::1"), HostPort: "8892"}},
+			network.MustParsePort("49152/udp"): {{HostPort: "49152"}},
+			network.MustParsePort("49153/udp"): {{HostPort: "49153"}},
+			network.MustParsePort("49154/udp"): {{HostPort: "49154"}},
 		}
 		if len(bindings) != len(wantBindings) {
 			t.Fatalf("bindings = %v, want %v", bindings, wantBindings)
@@ -62,7 +64,7 @@ func TestPortBindings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("portBindings() unexpected error = %v", err)
 		}
-		if got := bindings["8891/tcp"]; len(got) != 2 {
+		if got := bindings[network.MustParsePort("8891/tcp")]; len(got) != 2 {
 			t.Fatalf("bindings[8891/tcp] = %v, want two bindings", got)
 		}
 	})
@@ -74,7 +76,7 @@ func TestFindPortConflict(t *testing.T) {
 		t.Fatalf("ParsePortSpecs() unexpected error = %v", err)
 	}
 
-	appContainer := func(app string, ports ...container.Port) container.Summary {
+	appContainer := func(app string, ports ...container.PortSummary) container.Summary {
 		return container.Summary{
 			ID:     "0123456789abcdef",
 			Names:  []string{"/" + app},
@@ -91,38 +93,45 @@ func TestFindPortConflict(t *testing.T) {
 		{
 			name: "own app's container is ignored",
 			running: []container.Summary{
-				appContainer("noray", container.Port{IP: "0.0.0.0", PrivatePort: 8890, PublicPort: 8890, Type: "tcp"}),
+				appContainer("noray", container.PortSummary{IP: netip.MustParseAddr("0.0.0.0"), PrivatePort: 8890, PublicPort: 8890, Type: "tcp"}),
 			},
 		},
 		{
 			name: "other app on a different protocol",
 			running: []container.Summary{
-				appContainer("dns", container.Port{IP: "0.0.0.0", PrivatePort: 8890, PublicPort: 8890, Type: "udp"}),
+				appContainer("dns", container.PortSummary{IP: netip.MustParseAddr("0.0.0.0"), PrivatePort: 8890, PublicPort: 8890, Type: "udp"}),
 			},
 		},
 		{
 			name: "exposed but unpublished port",
 			running: []container.Summary{
-				appContainer("web", container.Port{PrivatePort: 8890, Type: "tcp"}),
+				appContainer("web", container.PortSummary{PrivatePort: 8890, Type: "tcp"}),
 			},
 		},
 		{
 			name: "other app on a different specific ip",
 			running: []container.Summary{
-				appContainer("metrics", container.Port{IP: "10.0.0.2", PrivatePort: 8891, PublicPort: 8891, Type: "tcp"}),
+				appContainer("metrics", container.PortSummary{IP: netip.MustParseAddr("10.0.0.2"), PrivatePort: 8891, PublicPort: 8891, Type: "tcp"}),
 			},
+		},
+		{
+			name: "omitted binding IP covers every host address",
+			running: []container.Summary{
+				appContainer("metrics", container.PortSummary{PrivatePort: 80, PublicPort: 8891, Type: "tcp"}),
+			},
+			wantErr: "already published by container of app 'metrics'",
 		},
 		{
 			name: "other app inside the udp range",
 			running: []container.Summary{
-				appContainer("turn", container.Port{IP: "::", PrivatePort: 3478, PublicPort: 49200, Type: "udp"}),
+				appContainer("turn", container.PortSummary{IP: netip.MustParseAddr("::"), PrivatePort: 3478, PublicPort: 49200, Type: "udp"}),
 			},
 			wantErr: "host port 49200/udp from '49152-49351:49152-49351/udp' is already published by container of app 'turn'",
 		},
 		{
 			name: "unmanaged container on all interfaces",
 			running: []container.Summary{
-				{ID: "fedcba9876543210", Names: []string{"/legacy"}, Ports: []container.Port{{IP: "0.0.0.0", PrivatePort: 80, PublicPort: 8891, Type: "tcp"}}},
+				{ID: "fedcba9876543210", Names: []string{"/legacy"}, Ports: []container.PortSummary{{IP: netip.MustParseAddr("0.0.0.0"), PrivatePort: 80, PublicPort: 8891, Type: "tcp"}}},
 			},
 			wantErr: "already published by container /legacy",
 		},

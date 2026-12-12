@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/docker/docker/api/types/container"
-	dockerregistry "github.com/docker/docker/api/types/registry"
 	"github.com/haloydev/haloy/internal/config"
+	"github.com/moby/moby/api/pkg/authconfig"
+	"github.com/moby/moby/api/types/container"
 )
 
 func TestIsDockerHubPullRateLimitError(t *testing.T) {
@@ -145,9 +145,9 @@ func TestGetRegistryAuthStringUsesDockerHubAuthAddress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getRegistryAuthString() unexpected error = %v", err)
 	}
-	authConfig, err := dockerregistry.DecodeAuthConfig(authString)
+	authConfig, err := authconfig.Decode(authString)
 	if err != nil {
-		t.Fatalf("DecodeAuthConfig() unexpected error = %v", err)
+		t.Fatalf("authconfig.Decode() unexpected error = %v", err)
 	}
 	if authConfig.ServerAddress != dockerHubAuthServerAddress {
 		t.Fatalf("ServerAddress = %q, want %q", authConfig.ServerAddress, dockerHubAuthServerAddress)
@@ -169,9 +169,9 @@ func TestGetRegistryAuthStringUsesRegistryHostForPrivateRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getRegistryAuthString() unexpected error = %v", err)
 	}
-	authConfig, err := dockerregistry.DecodeAuthConfig(authString)
+	authConfig, err := authconfig.Decode(authString)
 	if err != nil {
-		t.Fatalf("DecodeAuthConfig() unexpected error = %v", err)
+		t.Fatalf("authconfig.Decode() unexpected error = %v", err)
 	}
 	if authConfig.ServerAddress != "ghcr.io" {
 		t.Fatalf("ServerAddress = %q, want ghcr.io", authConfig.ServerAddress)

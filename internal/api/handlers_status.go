@@ -6,11 +6,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/docker/docker/api/types/container"
 	"github.com/haloydev/haloy/internal/apitypes"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/docker"
 	"github.com/haloydev/haloy/internal/helpers"
+	"github.com/moby/moby/api/types/container"
 )
 
 func (s *APIServer) handleAppStatus() http.HandlerFunc {
@@ -85,7 +85,7 @@ func getResponse(containers []container.Summary) (apitypes.AppStatusResponse, er
 
 		// Add container data to deployment
 		deploymentMap[labels.DeploymentID].containerIDs = append(deploymentMap[labels.DeploymentID].containerIDs, c.ID)
-		deploymentMap[labels.DeploymentID].states = append(deploymentMap[labels.DeploymentID].states, strings.ToLower(c.State))
+		deploymentMap[labels.DeploymentID].states = append(deploymentMap[labels.DeploymentID].states, strings.ToLower(string(c.State)))
 		deploymentMap[labels.DeploymentID].domains = append(deploymentMap[labels.DeploymentID].domains, labels.Domains...)
 
 		// Track latest deployment
