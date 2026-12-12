@@ -497,6 +497,15 @@ func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Ro
 	maxAttempts := 1
 	if len(route.Backends) > 1 {
 		maxAttempts = 2
+
+		// Both Transport and ReverseProxy close the body even when dialing
+		// fails before the first read. Keep the original stream open across
+		// attempts and close it when proxying finishes.
+		if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
+			defer r.Body.Close()
+			r = r.WithContext(r.Context())
+			r.Body = io.NopCloser(r.Body)
+		}
 	}
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {

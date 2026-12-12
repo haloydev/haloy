@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bufio"
 	"compress/gzip"
+	"context"
 	"crypto/tls"
 	"io"
 	"log/slog"
@@ -438,17 +440,12 @@ func TestHTTPSHandler_APIDomainWithoutBackendIs503(t *testing.T) {
 	}
 }
 
-func TestProxyToBackend_DialFailover(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, "ok")
-	}))
-	defer backend.Close()
+func failoverBackends(t *testing.T, handler http.HandlerFunc) (dead, live Backend) {
+	t.Helper()
+	backend := httptest.NewServer(handler)
+	t.Cleanup(backend.Close)
 
-	liveURL, err := url.Parse(backend.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	liveHost, livePort, err := net.SplitHostPort(liveURL.Host)
+	liveHost, livePort, err := net.SplitHostPort(backend.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,17 +461,19 @@ func TestProxyToBackend_DialFailover(t *testing.T) {
 	}
 	deadListener.Close()
 
-	p := newTestProxy()
-	route := &Route{
-		Canonical: "example.com",
-		Backends: []Backend{
-			{IP: deadHost, Port: deadPort},
-			{IP: liveHost, Port: livePort},
-		},
-	}
+	return Backend{IP: deadHost, Port: deadPort}, Backend{IP: liveHost, Port: livePort}
+}
 
-	// Round-robin starts each request at a different backend, so across two
-	// requests one of them is guaranteed to pick the dead backend first.
+func TestProxyToBackend_DialFailover(t *testing.T) {
+	dead, live := failoverBackends(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "ok")
+	})
+	p := newTestProxy()
+	defer p.transport.CloseIdleConnections()
+	route := &Route{Canonical: "example.com", Backends: []Backend{dead, live}}
+
+	// Each request starts at the dead backend because the retry advances
+	// the round-robin index a second time.
 	for i := range len(route.Backends) {
 		r := httptest.NewRequest(http.MethodGet, "https://example.com/", nil)
 		w := httptest.NewRecorder()
@@ -483,6 +482,116 @@ func TestProxyToBackend_DialFailover(t *testing.T) {
 		if w.Code != http.StatusOK || w.Body.String() != "ok" {
 			t.Errorf("request %d: status = %d body = %q, want request to fail over to the live backend", i, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestProxyToBackend_RequestBody(t *testing.T) {
+	dead, live := failoverBackends(t, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading request body: %v", err)
+			return
+		}
+		if r.URL.Path == "/abort" {
+			panic(http.ErrAbortHandler)
+		}
+		w.Write(body)
+	})
+	p := newTestProxy()
+	defer p.transport.CloseIdleConnections()
+
+	const (
+		fixed   = "Content-Length: 5\r\n\r\nhello"
+		chunked = "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+	)
+	for _, tt := range []struct {
+		name         string
+		backends     []Backend
+		body         string
+		path         string
+		cancel       bool
+		wantStatus   int
+		wantAttempts uint32
+	}{
+		{"first succeeds", []Backend{live, dead}, fixed, "/", false, http.StatusOK, 1},
+		{"fixed length failover", []Backend{dead, live}, fixed, "/", false, http.StatusOK, 2},
+		{"chunked failover", []Backend{dead, live}, chunked, "/", false, http.StatusOK, 2},
+		{"both unavailable", []Backend{dead, dead}, fixed, "/", false, http.StatusBadGateway, 2},
+		{"canceled", []Backend{dead, live}, fixed, "/", true, http.StatusBadGateway, 1},
+		{"backend aborts after read", []Backend{live, live}, fixed, "/abort", false, http.StatusBadGateway, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Parse a real HTTP body so reads after Close fail.
+			raw := "POST " + tt.path + " HTTP/1.1\r\nHost: example.com\r\n" + tt.body
+			r, err := http.ReadRequest(bufio.NewReader(strings.NewReader(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.cancel {
+				ctx, cancel := context.WithCancel(r.Context())
+				cancel()
+				r = r.WithContext(ctx)
+			}
+			route := &Route{Canonical: "example.com", Backends: tt.backends}
+			w := httptest.NewRecorder()
+			p.proxyToBackend(w, r, route, time.Now())
+
+			if w.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+			if w.Code == http.StatusOK && w.Body.String() != "hello" {
+				t.Errorf("echoed body = %q, want hello", w.Body.String())
+			}
+			if got := route.next.Load(); got != tt.wantAttempts {
+				t.Errorf("attempts = %d, want %d", got, tt.wantAttempts)
+			}
+			if _, err := r.Body.Read(make([]byte, 1)); err != http.ErrBodyReadAfterClose {
+				t.Errorf("read after proxy returned: %v, want closed body", err)
+			}
+		})
+	}
+}
+
+func TestProxyToBackend_StreamsBodyAfterDialFailover(t *testing.T) {
+	started := make(chan struct{})
+	dead, live := failoverBackends(t, func(w http.ResponseWriter, r *http.Request) {
+		prefix := make([]byte, 5)
+		if _, err := io.ReadFull(r.Body, prefix); err != nil {
+			t.Errorf("reading prefix: %v", err)
+			return
+		}
+		close(started)
+		rest, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading rest: %v", err)
+			return
+		}
+		w.Write(append(prefix, rest...))
+	})
+	p := newTestProxy()
+	defer p.transport.CloseIdleConnections()
+	route := &Route{Canonical: "example.com", Backends: []Backend{dead, live}}
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() {
+		defer writer.Close()
+		if _, err := io.WriteString(writer, "hello"); err != nil {
+			return
+		}
+		// Withhold the rest until the backend sees the first chunk.
+		select {
+		case <-started:
+			io.WriteString(writer, " world")
+		case <-time.After(5 * time.Second):
+			writer.CloseWithError(io.ErrNoProgress)
+		}
+	}()
+
+	r := httptest.NewRequest(http.MethodPut, "https://example.com/", reader)
+	w := httptest.NewRecorder()
+	p.proxyToBackend(w, r, route, time.Now())
+	if w.Code != http.StatusOK || w.Body.String() != "hello world" {
+		t.Errorf("status = %d body = %q, want streamed upload to reach the live backend", w.Code, w.Body.String())
 	}
 }
 
