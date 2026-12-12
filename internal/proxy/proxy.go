@@ -428,6 +428,7 @@ func (p *Proxy) httpHandler() http.Handler {
 			Scheme:   "https",
 			Host:     targetHost,
 			Path:     r.URL.Path,
+			RawPath:  r.URL.RawPath,
 			RawQuery: r.URL.RawQuery,
 		}
 
@@ -470,6 +471,7 @@ func (p *Proxy) httpsHandler() http.Handler {
 				Scheme:   "https",
 				Host:     route.Canonical,
 				Path:     r.URL.Path,
+				RawPath:  r.URL.RawPath,
 				RawQuery: r.URL.RawQuery,
 			}
 			p.logRequest(r, http.StatusMovedPermanently, time.Since(startTime))

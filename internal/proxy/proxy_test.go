@@ -850,6 +850,16 @@ func TestHTTPHandler_RedirectsAliasToCanonicalHTTPS(t *testing.T) {
 			wantLocation: "https://example.com/path?q=1",
 		},
 		{
+			name:         "canonical preserves encoded slash",
+			url:          "http://example.com/items/a%2Fb?q=1",
+			wantLocation: "https://example.com/items/a%2Fb?q=1",
+		},
+		{
+			name:         "alias preserves encoded slash",
+			url:          "http://www.example.com/items/a%2Fb?q=1",
+			wantLocation: "https://example.com/items/a%2Fb?q=1",
+		},
+		{
 			name:         "alias host is case-insensitive and port is stripped",
 			url:          "http://WWW.Example.com:80/",
 			wantLocation: "https://example.com/",
@@ -893,19 +903,21 @@ func TestHTTPSHandler_RedirectsAliasToCanonical(t *testing.T) {
 	p := newRedirectTestProxy(t)
 	handler := p.httpsHandler()
 
-	t.Run("alias redirects to canonical", func(t *testing.T) {
-		r := httptest.NewRequest(http.MethodGet, "https://www.example.com/path?q=1", nil)
-		r.RemoteAddr = "203.0.113.9:44321"
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
+	for _, suffix := range []string{"/path?q=1", "/items/a%2Fb?q=1", "/items/a%2fb?q=1"} {
+		t.Run("alias redirects to canonical"+suffix, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "https://www.example.com"+suffix, nil)
+			r.RemoteAddr = "203.0.113.9:44321"
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
 
-		if w.Code != http.StatusMovedPermanently {
-			t.Fatalf("status = %d, want %d", w.Code, http.StatusMovedPermanently)
-		}
-		if got, want := w.Header().Get("Location"), "https://example.com/path?q=1"; got != want {
-			t.Errorf("Location = %q, want %q", got, want)
-		}
-	})
+			if w.Code != http.StatusMovedPermanently {
+				t.Fatalf("status = %d, want %d", w.Code, http.StatusMovedPermanently)
+			}
+			if got, want := w.Header().Get("Location"), "https://example.com"+suffix; got != want {
+				t.Errorf("Location = %q, want %q", got, want)
+			}
+		})
+	}
 
 	t.Run("canonical is not redirected to itself", func(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "https://example.com/path?q=1", nil)
