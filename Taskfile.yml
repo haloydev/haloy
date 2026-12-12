@@ -29,7 +29,7 @@ tasks:
     env:
       GOTOOLCHAIN: '{{.GO_VULN_TOOLCHAIN}}'
     cmds:
-      - go run ./tools/vulncheck
+      - govulncheck ./...
 
   fmt:
     desc: Format code
