@@ -37,13 +37,17 @@ type Route struct {
 	next atomic.Uint32
 }
 
-// nextBackend picks the next backend using round-robin selection.
-func (r *Route) nextBackend() Backend {
+// nextBackendIndex selects the starting backend for a request.
+func (r *Route) nextBackendIndex() int {
 	if len(r.Backends) == 1 {
-		return r.Backends[0]
+		return 0
 	}
 	index := r.next.Add(1) - 1
-	return r.Backends[int(index)%len(r.Backends)]
+	return int(index) % len(r.Backends)
+}
+
+func (r *Route) nextBackend() Backend {
+	return r.Backends[r.nextBackendIndex()]
 }
 
 // Config is an immutable, validated routing snapshot. Build one with
@@ -508,8 +512,11 @@ func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Ro
 		}
 	}
 
+	// Other requests can advance the round-robin counter between attempts.
+	startIndex := route.nextBackendIndex()
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		backend := route.nextBackend()
+		index := (startIndex + attempt - 1) % len(route.Backends)
+		backend := route.Backends[index]
 		backendAddr := net.JoinHostPort(backend.IP, backend.Port)
 
 		targetURL := &url.URL{
