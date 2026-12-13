@@ -67,9 +67,11 @@ curl -s --unix-socket /var/lib/haloy/proxy/haloy-proxy.sock http://proxy/v1/stat
 
 ## Upgrading components
 
-- `upgrade-server.sh` upgrades haloyd and inspects the target build's proxy requirements first. A compatible proxy stays running, so traffic is untouched.
+- Run `upgrade-server.sh` as root with `awk`, `sha256sum`, and a build of `curl` that supports Unix sockets. The script verifies each downloaded binary against the release's `checksums.txt` before executing it.
+- A compatible proxy stays running. The script checks the service and compares its live version, generation, and schema on the control socket with the installed proxy. If the check fails before a haloyd upgrade, inspect the proxy service and its logs before retrying. For a custom data directory, set `HALOY_DATA_DIR` to match the service.
 - If the target requires a newer proxy generation or snapshot schema, the script upgrades and verifies haloy-proxy first (brief restart), then upgrades haloyd.
-- `curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy` (or `COMPONENT=proxy`) forces the latest haloy-proxy build for an optional fix or manual recovery.
+- `curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy` (or `COMPONENT=proxy`) installs an optional proxy update if it meets the installed server's requirements. Both upgrade modes leave newer versions in place.
+- Both modes acquire the same `.haloy-upgrade.lock` directory beside the binaries. If a power loss or forced termination leaves it behind, check for an active upgrade and inspect any `.backup` files before clearing the lock.
 - `proxywire.ProxyGeneration` is a monotonic rollout marker. Increment it whenever a release changes code compiled into haloy-proxy (anything under `internal/proxy`, `internal/haloyproxy`, or `cmd/haloy-proxy`) that should reach servers: bug fixes, security fixes, and performance changes alike. Without a bump, the default upgrade leaves the running proxy in place and only prints a note that it is behind. Ordinary haloyd-only releases leave it unchanged.
 - Schema compatibility remains independent: the proxy rejects snapshots with a newer `schema_version` (HTTP 409) and keeps its last config. The upgrade script compares schema support even if the generation was not changed.
 - `haloy server version` reports the Haloy product version and proxy compatibility. Use `--components` to inspect component build versions, generation, and schema metadata.

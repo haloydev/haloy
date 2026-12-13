@@ -86,17 +86,14 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 
-if [ -n "$out" ]; then
-    if [ "${HALOY_FAIL_DOWNLOAD:-}" = "1" ]; then
-        exit 22
-    fi
-
-    echo "$out" >> "$HALOY_DOWNLOAD_PATH_LOG"
+asset() {
     if [ "${HALOY_BAD_DOWNLOAD:-}" = "1" ]; then
-        printf '%s\n' '#!/bin/sh' 'exit 1' > "$out"
+        printf '%s\n' '#!/bin/sh' 'exit 1'
     else
         printf '%s\n' \
             '#!/bin/sh' \
+            "# $1" \
+            'if [ -n "${HALOY_EXEC_LOG:-}" ]; then echo "$0" >> "$HALOY_EXEC_LOG"; fi' \
             'if [ "$1" = "version" ]; then' \
             '    if [ "$2" = "--json" ]; then' \
             '        if [ "${HALOY_MALFORMED_METADATA:-}" = "1" ]; then echo "{}"; exit 0; fi' \
@@ -109,19 +106,50 @@ if [ -n "$out" ]; then
             "    echo ${HALOY_DOWNLOAD_VERSION:-v1.1.0}" \
             '    exit 0' \
             'fi' \
-            'exit 1' > "$out"
+            'exit 1'
     fi
-    exit 0
-fi
+}
 
 case "$url" in
-    *releases/latest*) printf '{"tag_name":"%s"}\n' "${HALOY_LATEST_VERSION:-v1.1.0}" ;;
-    *) printf '[{"tag_name":"%s"}]\n' "${HALOY_LATEST_VERSION:-v1.1.0}" ;;
+    http://proxy/v1/status)
+        [ "${HALOY_STATUS_FAILURE:-}" != 1 ] || exit 7
+        if [ -n "${HALOY_STATUS_RESPONSE:-}" ]; then
+            echo "$HALOY_STATUS_RESPONSE"
+            exit 0
+        fi
+        proxy="${HALOYD_TARGET%/*}/haloy-proxy"
+        metadata=$("$proxy" version --json) || exit 1
+        case "$metadata" in
+            \{*) echo "$metadata" | sed 's/proxy_generation/generation/g; s/proxy_schema_version/schema_version/g' ;;
+            *) printf '{"version":"%s","schema_version":1}\n' "$metadata" ;;
+        esac
+        ;;
+    */checksums.txt)
+        [ "${HALOY_FAIL_CHECKSUM_DOWNLOAD:-}" != 1 ] || exit 22
+        for name in haloyd-linux-amd64 haloy-proxy-linux-amd64 haloyd-linux-arm64 haloy-proxy-linux-arm64; do
+            if [ "$name" = "${HALOY_MISSING_CHECKSUM:-}" ]; then continue; fi
+            hash=$(asset "$name" | sha256sum)
+            echo "${hash%% *}  $name"
+        done > "$out"
+        ;;
+    */releases/download/*)
+        [ "${HALOY_FAIL_DOWNLOAD:-}" != 1 ] || exit 22
+        echo "$out" >> "$HALOY_DOWNLOAD_PATH_LOG"
+        asset "${url##*/}" > "$out"
+        if [ "${url##*/}" = "${HALOY_CORRUPT_ASSET:-}" ]; then echo "# corrupt" >> "$out"; fi
+        ;;
+    *releases/latest*)
+        [ -z "${HALOY_RELEASES_JSON:-}" ] || exit 22
+        printf '{"tag_name":"%s"}\n' "${HALOY_LATEST_VERSION:-v1.1.0}"
+        ;;
+    *) echo "$HALOY_RELEASES_JSON" ;;
 esac
 `)
 
 	writeExecutable(t, filepath.Join(binDir, "systemctl"), `#!/bin/sh
 echo "systemctl $*" >> "$HALOY_TEST_LOG"
+if [ "$1" = "daemon-reload" ] && [ "${HALOY_FAIL_RELOAD:-}" = "1" ]; then exit 1; fi
+if [ "$1" = "enable" ] && [ "${HALOY_FAIL_ENABLE:-}" = "1" ]; then exit 1; fi
 if [ "$1" = "stop" ]; then
     if ! grep -q "$HALOY_OLD_VERSION" "$HALOYD_TARGET"; then
         echo "stop happened after binary replacement" >&2
@@ -132,7 +160,7 @@ if [ "$1" = "start" ] && [ "${HALOY_FAIL_START:-}" = "1" ]; then
     exit 1
 fi
 if [ "$1" = "is-active" ]; then
-    if [ "${HALOY_INACTIVE:-}" = "1" ]; then
+    if [ "${HALOY_INACTIVE:-}" = "1" ] || [ "$3" = "${HALOY_INACTIVE_SERVICE:-}" ]; then
         exit 3
     fi
     exit 0
@@ -168,7 +196,8 @@ fi
 exit 0
 `)
 
-	writeHaloydBinary(t, f.haloydPath, "v1.0.0", 0o750)
+	writeExecutable(t, filepath.Join(binDir, "rc-update"), "#!/bin/sh\nexit 0\n")
+	writeMetadataBinary(t, f.haloydPath, "v1.0.0", 1, 1, false)
 	return f
 }
 
@@ -853,4 +882,338 @@ func TestReleaseWorkflowReferencesOnlyNativeServerArtifacts(t *testing.T) {
 			t.Fatalf("release workflow does not publish %q", current)
 		}
 	}
+}
+
+func requireAbsent(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent, stat err=%v", path, err)
+		}
+	}
+}
+
+func TestUpgradeServerPartialBackupNeverReplacesOriginal(t *testing.T) {
+	for _, mode := range []string{"haloyd", "proxy", "migrate"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newUpgradeFixtureWithOptions(t, mode != "migrate")
+			target := f.haloydPath
+			var args []string
+			if mode == "proxy" {
+				target = f.proxyPath
+				args = []string{"--component=proxy"}
+			}
+			original := readFile(t, target)
+			writeExecutable(t, filepath.Join(f.binDir, "cp"), `#!/bin/sh
+printf 'truncated' > "$3"
+exit 1
+`)
+			output, err := runUpgradeScriptArgs(t, f, args)
+			if err == nil || !strings.Contains(output, "Failed to back up") {
+				t.Fatalf("expected backup failure, got %v:\n%s", err, output)
+			}
+			if got := readFile(t, target); got != original {
+				t.Fatalf("failed backup changed the original binary:\n%s", got)
+			}
+			if log, _ := os.ReadFile(f.logPath); bytes.Contains(log, []byte("stop")) {
+				t.Fatalf("service was stopped before backup succeeded:\n%s", log)
+			}
+			if backups, err := filepath.Glob(target + ".backup*"); err != nil || len(backups) != 0 {
+				t.Fatalf("incomplete backups left behind: %v, %v", backups, err)
+			}
+			if mode == "migrate" {
+				requireAbsent(t, f.proxyPath)
+			}
+		})
+	}
+}
+
+func TestUpgradeServerMigrationSetupFailureCanRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name, init, failure string
+	}{
+		{"capability", "openrc", "HALOY_FAIL_SETCAP=1"},
+		{"service setup", "systemd", "HALOY_FAIL_RELOAD=1"},
+		{"enable", "systemd", "HALOY_FAIL_ENABLE=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUpgradeFixtureWithOptions(t, false)
+			oldBinary := readFile(t, f.haloydPath)
+			daemonUnit := filepath.Join(f.unitDir, "haloyd.service")
+			proxyUnit := filepath.Join(f.unitDir, "haloy-proxy.service")
+			if tc.init == "openrc" {
+				daemonUnit = filepath.Join(f.root, "haloyd")
+				proxyUnit = filepath.Join(f.root, "haloy-proxy")
+			}
+			const oldUnit = "# old haloyd service\n"
+			writeExecutable(t, daemonUnit, oldUnit)
+			initEnv := "HALOY_UPGRADE_INIT_SYSTEM=" + tc.init
+			output, err := runUpgradeScript(t, f, initEnv, tc.failure)
+			if err == nil || !strings.Contains(output, "attempting rollback") {
+				t.Fatalf("expected migration rollback, got %v:\n%s", err, output)
+			}
+			requireAbsent(t, f.proxyPath, proxyUnit, daemonUnit+".backup", f.haloydPath+".backup")
+			if readFile(t, daemonUnit) != oldUnit || readFile(t, f.haloydPath) != oldBinary {
+				t.Fatal("failed migration changed original service or binary")
+			}
+			output, err = runUpgradeScript(t, f, initEnv)
+			if err != nil || !strings.Contains(output, "migrating to the split proxy setup") {
+				t.Fatalf("expected migration on retry, got %v:\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestUpgradeServerChecksRunningProxyBeforeSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name, component, failure, message string
+		current                           bool
+	}{
+		{"inactive before upgrade", "haloyd", "HALOY_INACTIVE_SERVICE=haloy-proxy", "not running", false},
+		{"current but inactive", "haloyd", "HALOY_INACTIVE_SERVICE=haloy-proxy", "not running", true},
+		{"proxy only", "proxy", "HALOY_INACTIVE_SERVICE=haloy-proxy", "not running", true},
+		{"unreachable", "haloyd", "HALOY_STATUS_FAILURE=1", "not responding", false},
+		{"stale process", "haloyd", `HALOY_STATUS_RESPONSE={"version":"v0.9.0","schema_version":1}`, "does not match", false},
+		{"wrong generation", "haloyd", `HALOY_STATUS_RESPONSE={"version":"v1.0.0","generation":2,"schema_version":1}`, "does not match", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUpgradeFixture(t)
+			if tc.current {
+				writeMetadataBinary(t, f.haloydPath, "v1.1.0", 1, 1, false)
+				writeMetadataBinary(t, f.proxyPath, "v1.1.0", 1, 1, true)
+			}
+			output, err := runUpgradeScript(t, f, "COMPONENT="+tc.component, tc.failure)
+			if err == nil || !strings.Contains(output, tc.message) || strings.Contains(output, "completed successfully") {
+				t.Fatalf("expected proxy health error, got %v:\n%s", err, output)
+			}
+			if log := readFile(t, f.logPath); strings.Contains(log, "stop") {
+				t.Fatalf("stopped service before verifying proxy health:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestUpgradeServerRollsBackUnresponsiveNewProxy(t *testing.T) {
+	f := newUpgradeFixture(t)
+	original := readFile(t, f.proxyPath)
+	output, err := runUpgradeScript(t, f, "COMPONENT=proxy", "HALOY_STATUS_FAILURE=1")
+	if err == nil || !strings.Contains(output, "attempting rollback") || readFile(t, f.proxyPath) != original {
+		t.Fatalf("expected proxy rollback, got %v:\n%s", err, output)
+	}
+	if log := readFile(t, f.logPath); !strings.Contains(log, "systemctl restart haloy-proxy") {
+		t.Fatalf("expected restart of original proxy:\n%s", log)
+	}
+}
+
+func TestUpgradeServerRejectsUnverifiedDownloadsBeforeExecution(t *testing.T) {
+	for _, tc := range []struct {
+		name, component, failure string
+	}{
+		{"manifest unavailable", "haloyd", "HALOY_FAIL_CHECKSUM_DOWNLOAD=1"},
+		{"missing exact asset", "haloyd", "HALOY_MISSING_CHECKSUM=haloyd-linux-amd64"},
+		{"bad server digest", "haloyd", "HALOY_CORRUPT_ASSET=haloyd-linux-amd64"},
+		{"bad proxy digest", "proxy", "HALOY_CORRUPT_ASSET=haloy-proxy-linux-amd64"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUpgradeFixture(t)
+			execLog := filepath.Join(f.root, "executed")
+			output, err := runUpgradeScript(t, f, "COMPONENT="+tc.component, tc.failure, "HALOY_EXEC_LOG="+execLog)
+			if err == nil || !strings.Contains(strings.ToLower(output), "checksum") {
+				t.Fatalf("expected checksum error, got %v:\n%s", err, output)
+			}
+			requireAbsent(t, f.logPath, execLog, filepath.Join(f.binDir, ".haloy-upgrade.lock"))
+		})
+	}
+}
+
+func TestUpgradeServerRefusesConcurrentComponentUpgrade(t *testing.T) {
+	f := newUpgradeFixture(t)
+	writeExecutable(t, filepath.Join(f.binDir, "systemctl"), `#!/bin/sh
+if [ "$1 $2" = "stop haloyd" ]; then
+    sh ./upgrade-server.sh --component=proxy > "$HALOY_TEST_LOG" 2>&1 && exit 1
+fi
+exit 0
+`)
+	output, err := runUpgradeScript(t, f)
+	if err != nil || !strings.Contains(readFile(t, f.logPath), "Cannot acquire upgrade lock") {
+		t.Fatalf("expected only outer upgrade to proceed, got %v:\n%s", err, output)
+	}
+	requireAbsent(t, filepath.Join(f.binDir, ".haloy-upgrade.lock"))
+	output, err = runUpgradeScript(t, f, "COMPONENT=proxy")
+	if err != nil {
+		t.Fatalf("expected subsequent proxy upgrade to succeed, got %v:\n%s", err, output)
+	}
+}
+
+func TestUpgradeServerComparesReleaseVersions(t *testing.T) {
+	for _, tc := range []struct {
+		installed, release string
+		upgrade            bool
+	}{
+		{"v1.2.0", "v1.1.0", false},
+		{"v1.0.10", "v1.0.9", false},
+		{"v1.0.0-beta.10", "v1.0.0-beta.9", false},
+		{"v1.0.0-beta.9", "v1.0.0-beta.10", true},
+		{"v1.0.0-beta", "v1.0.0-beta.1", true},
+		{"v1.0.0-rc.1", "v1.0.0-beta.10", false},
+		{"v1.0.0", "v1.0.0-rc.2", false},
+		{"1.0.0-rc.1", "v1.0.0", true},
+		{"1.0.0+build.1", "v1.0.0", false},
+	} {
+		t.Run(tc.installed+" to "+tc.release, func(t *testing.T) {
+			f := newUpgradeFixture(t)
+			writeMetadataBinary(t, f.haloydPath, tc.installed, 1, 1, false)
+			writeMetadataBinary(t, f.proxyPath, tc.installed, 1, 1, true)
+			env := []string{"HALOY_LATEST_VERSION=" + tc.release, "HALOY_DOWNLOAD_VERSION=" + tc.release, "HALOY_OLD_VERSION=" + tc.installed}
+			output, err := runUpgradeScript(t, f, env...)
+			if err != nil || strings.Contains(output, "--component=proxy") != tc.upgrade {
+				t.Fatalf("unexpected server upgrade or proxy hint, got %v:\n%s", err, output)
+			}
+			expected := tc.installed
+			if tc.upgrade {
+				expected = tc.release
+			}
+			output, err = runUpgradeScriptArgs(t, f, []string{"--component=proxy"}, append(env, "HALOY_OLD_VERSION="+expected)...)
+			if err != nil {
+				t.Fatalf("unexpected proxy upgrade error %v:\n%s", err, output)
+			}
+			for _, path := range []string{f.haloydPath, f.proxyPath} {
+				version, err := exec.Command(path, "version").Output()
+				if err != nil || strings.TrimSpace(string(version)) != expected {
+					t.Fatalf("%s version = %q, %v, want %s", path, version, err, expected)
+				}
+			}
+			if !tc.upgrade {
+				requireAbsent(t, f.downloadPath)
+			}
+		})
+	}
+}
+
+func TestUpgradeServerUsesFirstCompactPrerelease(t *testing.T) {
+	f := newUpgradeFixture(t)
+	output, err := runUpgradeScript(t, f,
+		`HALOY_RELEASES_JSON=[{"tag_name":"v1.2.0-beta.10"},{"tag_name":"v1.2.0-beta.9"}]`,
+		"HALOY_DOWNLOAD_VERSION=v1.2.0-beta.10")
+	if err != nil || !strings.Contains(output, "Latest version: v1.2.0-beta.10") {
+		t.Fatalf("expected first prerelease, got %v:\n%s", err, output)
+	}
+}
+
+func TestUpgradeServerNeverDowngradesForCompatibility(t *testing.T) {
+	f := newUpgradeFixture(t)
+	writeMetadataBinary(t, f.proxyPath, "v1.2.0", 1, 1, true)
+	output, err := runUpgradeScript(t, f, "HALOY_REQUIRED_PROXY_GENERATION=2")
+	if err == nil || !strings.Contains(output, "Refusing to downgrade haloy-proxy") {
+		t.Fatalf("expected downgrade refusal, got %v:\n%s", err, output)
+	}
+	requireAbsent(t, f.logPath)
+}
+
+func TestUpgradeServerProxyOnlyRespectsInstalledServerRequirements(t *testing.T) {
+	f := newUpgradeFixture(t)
+	writeMetadataBinary(t, f.haloydPath, "v1.2.0", 3, 1, false)
+	output, err := runUpgradeScript(t, f, "COMPONENT=proxy", "HALOY_DOWNLOAD_PROXY_GENERATION=2")
+	if err == nil || !strings.Contains(output, "does not satisfy required generation 3") {
+		t.Fatalf("expected incompatible proxy refusal, got %v:\n%s", err, output)
+	}
+	requireAbsent(t, f.logPath)
+}
+
+func TestUpgradeServerRepairsSysVinitLaunch(t *testing.T) {
+	f := newUpgradeFixture(t)
+	pidFile := filepath.Join(f.root, "haloyd.pid")
+	logFile := filepath.Join(f.root, "haloyd.log")
+	daemon := filepath.Join(f.root, "haloyd")
+	// Model the old installer with local configuration and no real service.
+	writeExecutable(t, daemon, fmt.Sprintf(`#!/bin/sh
+# local change
+NAME=haloyd
+DAEMON=%q
+DAEMON_ARGS=serve
+USER=haloy
+PIDFILE=%q
+LOGFILE=%q
+start() {
+    su -s /bin/sh -c "nohup $DAEMON $DAEMON_ARGS >> $LOGFILE 2>&1 & echo \$! > $PIDFILE" "$USER"
+    echo "$NAME started"
+}
+if [ "$1" = start ]; then start; fi
+`, f.haloydPath, pidFile, logFile))
+	writeExecutable(t, filepath.Join(f.root, "haloy-proxy"), "#!/bin/sh\nexit 0\n")
+	// Only the parent init script can create the PID file and open the log.
+	writeExecutable(t, filepath.Join(f.binDir, "su"), `#!/bin/sh
+case "$4" in *haloyd.pid*|*haloyd.log*) exit 1 ;; esac
+if [ "${HALOY_FAIL_SU:-}" = 1 ]; then exit 1; fi
+echo "$PPID"
+echo "daemon log" >&2
+`)
+	output, err := runUpgradeScript(t, f, "HALOY_UPGRADE_INIT_SYSTEM=sysvinit")
+	if err != nil {
+		t.Fatalf("expected SysVinit upgrade, got %v:\n%s", err, output)
+	}
+	if readFile(t, pidFile) == "" || readFile(t, logFile) != "daemon log\n" || !strings.Contains(readFile(t, daemon), "# local change") {
+		t.Fatal("init script failed to capture PID/log output or preserve local settings")
+	}
+	cmd := exec.Command(daemon, "start")
+	cmd.Env = append(os.Environ(), "PATH="+f.binDir+":"+os.Getenv("PATH"), "HALOY_FAIL_SU=1")
+	if out, err := cmd.CombinedOutput(); err == nil || strings.Contains(string(out), "haloyd started") {
+		t.Fatalf("expected su failure to propagate, got %v:\n%s", err, out)
+	}
+	requireAbsent(t, pidFile)
+}
+
+func TestSysVinitInstallAndMigrationShareLaunchCode(t *testing.T) {
+	upgrade := readFile(t, "upgrade-server.sh")
+	_, rest, ok := strings.Cut(upgrade, "sysvinit_launch() {\n    cat << 'EOF'\n")
+	launch, _, end := strings.Cut(rest, "\nEOF\n")
+	if !ok || !end || !strings.Contains(readFile(t, "install-haloyd.sh"), launch) {
+		t.Fatal("SysVinit launch code should match for installation and migration")
+	}
+}
+
+func TestUpgradeServerProxyOnlyHandlesLegacyServer(t *testing.T) {
+	for _, tc := range []struct {
+		message string
+		legacy  bool
+	}{
+		{"unknown flag: --json", true},
+		{"could not read metadata", false},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			f := newUpgradeFixture(t)
+			writeExecutable(t, f.haloydPath, `#!/bin/sh
+if [ "$2" = "--json" ]; then
+    echo "$HALOY_VERSION_ERROR" >&2
+    exit 1
+fi
+echo v1.0.0
+`)
+			output, err := runUpgradeScript(t, f, "COMPONENT=proxy", "HALOY_VERSION_ERROR="+tc.message)
+			if (err == nil) != tc.legacy {
+				t.Fatalf("unexpected response to server version error, got %v:\n%s", err, output)
+			}
+			if !tc.legacy {
+				requireAbsent(t, f.logPath, f.downloadPath)
+			}
+		})
+	}
+}
+
+func TestUpgradeServerInterruptedStopRestartsService(t *testing.T) {
+	f := newUpgradeFixture(t)
+	old := readFile(t, f.haloydPath)
+	writeExecutable(t, filepath.Join(f.binDir, "systemctl"), `#!/bin/sh
+echo "$*" >> "$HALOY_TEST_LOG"
+if [ "$1" = stop ]; then kill -TERM "$PPID"; fi
+exit 0
+`)
+	output, err := runUpgradeScript(t, f)
+	if err == nil || !strings.Contains(output, "attempting rollback") {
+		t.Fatalf("expected rollback on TERM, got %v:\n%s", err, output)
+	}
+	if readFile(t, f.haloydPath) != old || !strings.Contains(readFile(t, f.logPath), "restart haloyd") {
+		t.Fatal("expected original haloyd to be restarted on interruption")
+	}
+	requireAbsent(t, f.haloydPath+".backup", filepath.Join(f.binDir, ".haloy-upgrade.lock"))
 }

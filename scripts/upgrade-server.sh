@@ -18,7 +18,7 @@ set -e
 #
 #   curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy
 #   curl -fsSL https://sh.haloy.dev/upgrade-server.sh | COMPONENT=proxy sh
-#       Force the latest haloy-proxy build (brief restart).
+#       Upgrade haloy-proxy only (brief restart). Never downgrade.
 
 GITHUB_REPO="${GITHUB_REPO:-haloydev/haloy}"
 SERVICE_NAME="${HALOYD_SERVICE_NAME:-haloyd}"
@@ -26,12 +26,14 @@ PROXY_SERVICE_NAME="${HALOY_PROXY_SERVICE_NAME:-haloy-proxy}"
 SLEEP_SECONDS="${HALOY_UPGRADE_SLEEP_SECONDS:-3}"
 SYSTEMD_UNIT_DIR="${HALOY_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 INIT_D_DIR="${HALOY_INIT_D_DIR:-/etc/init.d}"
+PROXY_SOCKET="${HALOY_DATA_DIR:-/var/lib/haloy}/proxy/haloy-proxy.sock"
 
 HALOYD_TMP=""
 PROXY_TMP=""
 BACKUP_FILE=""
-UNIT_BACKUP_FILE=""
-UNIT_RESTORE_PATH=""
+BACKUP_TMP=""
+HALOYD_UNIT=""
+PROXY_UNIT=""
 SERVICE_STOPPED=false
 PROXY_STARTED=false
 
@@ -44,8 +46,34 @@ warn() {
     echo "Warning: $1" >&2
 }
 
-normalize_version() {
-    echo "$1" | sed 's/^v//'
+# Compare an installed SemVer with the selected release. Numeric prerelease
+# identifiers sort numerically (beta.10 > beta.9), below a final release.
+compare_version() {
+    LC_ALL=C awk -v installed="${1#v}" -v release="$NORM_LATEST" '
+        function compare(a, b,    an, bn) {
+            an = a ~ /^[0-9]+$/
+            bn = b ~ /^[0-9]+$/
+            if (an != bn) return an ? -1 : 1
+            if (an && length(a) != length(b)) return length(a) < length(b) ? -1 : 1
+            return ("x" a == "x" b) ? 0 : ("x" a < "x" b ? -1 : 1)
+        }
+        function parse(v, fields) {
+            sub(/\+.*/, "", v)
+            if (v !~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/) exit 1
+            sub(/-/, ".", v)
+            return split(v, fields, /\./)
+        }
+        BEGIN {
+            n = parse(installed, a)
+            m = parse(release, b)
+            for (i = 1; i <= n && i <= m; i++) {
+                diff = compare(a[i], b[i])
+                if (diff) break
+            }
+            if (!diff && n != m) diff = (n == 3 || (m != 3 && n > m)) ? 1 : -1
+            print diff < 0 ? "older" : (diff > 0 ? "newer" : "same")
+        }
+    ' || error_exit "Cannot compare installed version '$1' with release '$LATEST_VERSION'."
 }
 
 require_root() {
@@ -113,13 +141,13 @@ service_is_active() {
 
 service_enable() {
     case "$INIT_SYSTEM" in
-        systemd) systemctl enable "$1" >/dev/null 2>&1 || true ;;
-        openrc) rc-update add "$1" default >/dev/null 2>&1 || true ;;
+        systemd) systemctl enable "$1" >/dev/null ;;
+        openrc) rc-update add "$1" default >/dev/null ;;
         sysvinit)
             if command -v update-rc.d >/dev/null 2>&1; then
-                update-rc.d "$1" defaults >/dev/null 2>&1 || true
+                update-rc.d "$1" defaults >/dev/null
             elif command -v chkconfig >/dev/null 2>&1; then
-                chkconfig --add "$1" >/dev/null 2>&1 || true
+                chkconfig --add "$1" >/dev/null
             fi
             ;;
     esac
@@ -150,9 +178,14 @@ file_mode() {
 }
 
 fetch_release_tag() {
+    # The releases array can be a single line. Match the first tag only.
     curl -fsSL -H "Accept: application/json" "$1" 2>/dev/null |
-        sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
-        head -n 1 || true
+        awk 'match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"/) {
+            tag = substr($0, RSTART, RLENGTH)
+            split(tag, parts, /"/)
+            print parts[4]
+            exit
+        }'
 }
 
 # set_bind_capability BINARY_PATH
@@ -173,12 +206,23 @@ set_bind_capability() {
 }
 
 # download_and_verify BINARY_BASENAME MODE
-# Downloads the release binary next to the existing install and verifies it by
-# running its "version" command. Prints the temp file path on stdout.
+# Check the exact asset against the release manifest before executing it.
+# Cache the manifest in the private lock directory for two-binary upgrades.
 download_and_verify() {
     dv_name="$1"
     dv_mode="$2"
-    dv_url="https://github.com/${GITHUB_REPO}/releases/download/${LATEST_VERSION}/${dv_name}-${OS}-${ARCH}"
+    dv_asset="${dv_name}-${OS}-${ARCH}"
+    dv_base="https://github.com/${GITHUB_REPO}/releases/download/${LATEST_VERSION}"
+    dv_url="$dv_base/$dv_asset"
+    require_command sha256sum
+    if [ ! -f "$LOCK_DIR/checksums.txt" ]; then
+        curl -fsSL -o "$LOCK_DIR/checksums.txt" "$dv_base/checksums.txt" ||
+            error_exit "Failed to download checksums.txt for $LATEST_VERSION."
+    fi
+    dv_expected=$(awk -v name="$dv_asset" '$2 == name {print $1}' "$LOCK_DIR/checksums.txt")
+    if [ "${#dv_expected}" -ne 64 ]; then
+        error_exit "Missing or invalid checksum for $dv_asset."
+    fi
     dv_tmp=$(mktemp "${HALOYD_DIR}/.${dv_name}-upgrade.XXXXXX") || error_exit "Failed to create temp file in $HALOYD_DIR"
 
     echo "Downloading ${dv_name}-${OS}-${ARCH}..." >&2
@@ -187,16 +231,19 @@ download_and_verify() {
         error_exit "Failed to download from $dv_url"
     fi
 
+    if ! dv_actual=$(sha256sum < "$dv_tmp") || [ "${dv_actual%% *}" != "$dv_expected" ]; then
+        rm -f "$dv_tmp"
+        error_exit "Checksum mismatch for $dv_asset."
+    fi
     chmod "$dv_mode" "$dv_tmp" || { rm -f "$dv_tmp"; error_exit "Failed to preserve binary permissions on downloaded file"; }
 
     echo "Verifying download..." >&2
-    dv_version=$("$dv_tmp" version 2>/dev/null | head -n 1 || true)
-    if [ -z "$dv_version" ]; then
+    if ! dv_version=$("$dv_tmp" version 2>/dev/null) || [ -z "$dv_version" ]; then
         rm -f "$dv_tmp"
         error_exit "Downloaded binary failed verification."
     fi
 
-    if [ "$(normalize_version "$dv_version")" != "$NORM_LATEST" ]; then
+    if [ "${dv_version#v}" != "$NORM_LATEST" ]; then
         rm -f "$dv_tmp"
         error_exit "Downloaded binary version $dv_version does not match release $LATEST_VERSION."
     fi
@@ -216,7 +263,17 @@ json_integer() {
 # read_haloyd_requirements BINARY_PATH
 # Sets REQUIRED_PROXY_GENERATION and REQUIRED_PROXY_SCHEMA_VERSION.
 read_haloyd_requirements() {
-    rh_output=$("$1" version --json 2>/dev/null || true)
+    if ! rh_output=$("$1" version --json 2>&1); then
+        # The first split release predates --json. Only accept that specific
+        # error from an installed server during a proxy-only upgrade.
+        case "${2:-}:$rh_output" in
+            allow-legacy:*"unknown flag: --json"*)
+                REQUIRED_PROXY_GENERATION=1
+                REQUIRED_PROXY_SCHEMA_VERSION=1
+                return ;;
+        esac
+        error_exit "Could not read proxy compatibility metadata from $1."
+    fi
     REQUIRED_PROXY_GENERATION=$(json_integer "$rh_output" "required_proxy_generation")
     REQUIRED_PROXY_SCHEMA_VERSION=$(json_integer "$rh_output" "required_proxy_schema_version")
 
@@ -230,7 +287,7 @@ read_haloyd_requirements() {
 # before structured metadata are the generation-1/schema-1 compatibility
 # baseline introduced by the initial split release.
 read_proxy_metadata() {
-    rp_output=$("$1" version --json 2>/dev/null || true)
+    rp_output=$("$1" version --json 2>/dev/null) || error_exit "Failed to read proxy version from $1."
     case "$rp_output" in
         \{*)
             PROXY_META_GENERATION=$(json_integer "$rp_output" "proxy_generation")
@@ -239,11 +296,39 @@ read_proxy_metadata() {
                 error_exit "Could not read proxy compatibility metadata from $1."
             fi
             ;;
-        *)
+        v[0-9]* | [0-9]*)
             PROXY_META_GENERATION=1
             PROXY_META_SCHEMA_VERSION=1
             ;;
+        *) error_exit "Could not read proxy compatibility metadata from $1." ;;
     esac
+}
+
+check_proxy_requirements() {
+    if [ "$PROXY_META_GENERATION" -lt "$REQUIRED_PROXY_GENERATION" ]; then
+        error_exit "Downloaded proxy generation $PROXY_META_GENERATION does not satisfy required generation $REQUIRED_PROXY_GENERATION."
+    fi
+    if [ "$PROXY_META_SCHEMA_VERSION" -lt "$REQUIRED_PROXY_SCHEMA_VERSION" ]; then
+        error_exit "Downloaded proxy schema $PROXY_META_SCHEMA_VERSION does not satisfy required schema $REQUIRED_PROXY_SCHEMA_VERSION."
+    fi
+}
+
+# Check the actual process, including when the binary on disk is unchanged.
+# The proxy opens its control socket after binding ports 80 and 443.
+verify_proxy() {
+    service_is_active "$PROXY_SERVICE_NAME" ||
+        error_exit "$PROXY_SERVICE_NAME is not running. Check the service and retry."
+    vp_status=$(curl -fsS --max-time 5 --noproxy '*' --unix-socket "$PROXY_SOCKET" http://proxy/v1/status) ||
+        error_exit "$PROXY_SERVICE_NAME is not responding on $PROXY_SOCKET."
+    vp_version=$(echo "$vp_status" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    vp_generation=$(json_integer "$vp_status" generation)
+    vp_schema=$(json_integer "$vp_status" schema_version)
+    # Generation was absent from the original split proxy's status.
+    if [ "${vp_version#v}" != "${1#v}" ] ||
+       [ "${vp_generation:-1}" != "$PROXY_META_GENERATION" ] ||
+       [ "$vp_schema" != "$PROXY_META_SCHEMA_VERSION" ]; then
+        error_exit "Running haloy-proxy does not match the installed build ($1). Check the proxy service and retry."
+    fi
 }
 
 write_proxy_systemd_unit() {
@@ -430,10 +515,42 @@ EOF
     append_sysvinit_runtime "$INIT_D_DIR/haloyd"
 }
 
+sysvinit_launch() {
+    cat << 'EOF'
+    # The init script opens both files as root. Only the daemon runs as haloy.
+    if ! su -s /bin/sh -c "nohup $DAEMON $DAEMON_ARGS </dev/null >&2 & echo \$!" "$USER" >"$PIDFILE" 2>>"$LOGFILE" ||
+       ! kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        rm -f "$PIDFILE"
+        echo "Failed to start $NAME" >&2
+        return 1
+    fi
+EOF
+}
+
+# Preserve local edits on already split SysVinit installs. Only replace the
+# exact launch line emitted by the old installer, before restarting a daemon.
+repair_sysvinit_launch() {
+    # shellcheck disable=SC2016 # Match literal variables in the old init script.
+    legacy='    su -s /bin/sh -c "nohup $DAEMON $DAEMON_ARGS >> $LOGFILE 2>&1 & echo \$! > $PIDFILE" "$USER"'
+    if ! grep -Fqx "$legacy" "$1"; then return 0; fi
+    BACKUP_TMP=$(mktemp "$1.upgrade.XXXXXX")
+    cp -p "$1" "$BACKUP_TMP"
+    while IFS= read -r line; do
+        if [ "$line" = "$legacy" ]; then
+            sysvinit_launch
+        else
+            printf '%s\n' "$line"
+        fi
+    done < "$1" > "$BACKUP_TMP"
+    mv -f "$BACKUP_TMP" "$1"
+    BACKUP_TMP=""
+}
+
 # Shared start/stop/status body of the SysVinit scripts. Quoted heredoc so
 # nothing expands at install time.
 append_sysvinit_runtime() {
-    cat >> "$1" << 'EOF'
+    {
+        cat << 'EOF'
 
 start() {
     echo "Starting $NAME..."
@@ -441,7 +558,9 @@ start() {
         echo "$NAME is already running"
         return 1
     fi
-    su -s /bin/sh -c "nohup $DAEMON $DAEMON_ARGS >> $LOGFILE 2>&1 & echo \$! > $PIDFILE" "$USER"
+EOF
+        sysvinit_launch
+        cat << 'EOF'
     echo "$NAME started"
 }
 
@@ -473,60 +592,76 @@ case "$1" in
     *)       echo "Usage: $0 {start|stop|restart|status}" ;;
 esac
 EOF
+    } >> "$1"
     chmod +x "$1"
 }
 
-# backup_haloyd_service_file PATH
-# Saves the pre-migration haloyd service definition so rollback can restore it.
-backup_haloyd_service_file() {
+# Publish a backup only after the entire copy has succeeded. Back up before
+# stopping the service so a full disk never forces downtime.
+backup_file() {
+    if [ -e "$1.backup" ]; then
+        error_exit "Backup file already exists: $1.backup. Check the previous upgrade before retrying."
+    fi
     if [ -f "$1" ]; then
-        UNIT_RESTORE_PATH="$1"
-        UNIT_BACKUP_FILE="$1.backup"
-        cp -p "$1" "$UNIT_BACKUP_FILE"
+        BACKUP_TMP=$(mktemp "$1.backup.XXXXXX")
+        cp -p "$1" "$BACKUP_TMP" || error_exit "Failed to back up $1."
+        mv -f "$BACKUP_TMP" "$1.backup" || error_exit "Failed to save backup of $1."
+        BACKUP_TMP=""
     fi
 }
 
-# Installs the haloy-proxy service and rewrites the haloyd service definition:
-# haloyd no longer binds 80/443 (no bind capability) and is ordered after
-# haloy-proxy with a soft dependency, never a hard one.
+# A nonempty BACKUP_FILE arms the EXIT trap for this component. Proxy and
+# haloyd upgrades commit independently, with migration as one transaction.
+begin_upgrade() {
+    TARGET_SERVICE="$1"
+    TARGET_PATH="$2"
+    backup_file "$TARGET_PATH"
+    BACKUP_FILE="$TARGET_PATH.backup"
+    if [ "$INIT_SYSTEM" = "sysvinit" ] && [ "$MODE" != "migrate" ]; then
+        repair_sysvinit_launch "$INIT_D_DIR/$TARGET_SERVICE"
+    fi
+}
+
 install_proxy_service() {
     case "$INIT_SYSTEM" in
         systemd)
+            daemon_unit="$SYSTEMD_UNIT_DIR/haloyd.service"
+            proxy_unit="$SYSTEMD_UNIT_DIR/haloy-proxy.service"
+            ;;
+        *)
+            daemon_unit="$INIT_D_DIR/haloyd"
+            proxy_unit="$INIT_D_DIR/haloy-proxy"
+            ;;
+    esac
+    backup_file "$daemon_unit"
+    HALOYD_UNIT="$daemon_unit"
+    backup_file "$proxy_unit"
+    PROXY_UNIT="$proxy_unit"
+
+    case "$INIT_SYSTEM" in
+        systemd)
             write_proxy_systemd_unit
-            backup_haloyd_service_file "$SYSTEMD_UNIT_DIR/haloyd.service"
             write_haloyd_systemd_unit
             systemctl daemon-reload
             ;;
         openrc)
             write_proxy_openrc_script
-            backup_haloyd_service_file "$INIT_D_DIR/haloyd"
             write_haloyd_openrc_script
             ;;
         sysvinit)
             write_proxy_sysvinit_script
-            backup_haloyd_service_file "$INIT_D_DIR/haloyd"
             write_haloyd_sysvinit_script
             ;;
     esac
 }
 
-# remove_proxy_install undoes a partial migration completely, so the next
-# upgrade-server.sh run detects the pre-split install again and re-attempts
-# the migration. Leaving the proxy binary behind would make the next run
-# treat this server as already split and install a haloyd that never binds
-# ports 80/443.
-remove_proxy_install() {
-    rm -f "$PROXY_PATH"
-    case "$INIT_SYSTEM" in
-        systemd)
-            rm -f "$SYSTEMD_UNIT_DIR/haloy-proxy.service"
-            systemctl daemon-reload 2>/dev/null || true
-            ;;
-        openrc | sysvinit)
-            rm -f "$INIT_D_DIR/haloy-proxy"
-            ;;
-    esac
-    echo "Removed haloy-proxy binary and service"
+restore_unit() {
+    [ -n "$1" ] || return 0
+    if [ -f "$1.backup" ]; then
+        mv -f "$1.backup" "$1" || warn "Failed to restore $1."
+    else
+        rm -f "$1" || warn "Failed to remove $1."
+    fi
 }
 
 rollback() {
@@ -540,147 +675,103 @@ rollback() {
     fi
 
     if [ "$MODE" = "migrate" ]; then
-        remove_proxy_install
-    fi
-
-    if [ -n "$UNIT_BACKUP_FILE" ] && [ -f "$UNIT_BACKUP_FILE" ]; then
-        if mv -f "$UNIT_BACKUP_FILE" "$UNIT_RESTORE_PATH"; then
-            if [ "$INIT_SYSTEM" = "systemd" ]; then
-                systemctl daemon-reload 2>/dev/null || true
-            fi
-            echo "Restored haloyd service definition from backup"
-        else
-            warn "Failed to restore haloyd service definition"
+        rm -f "$PROXY_PATH" || warn "Failed to remove $PROXY_PATH."
+        restore_unit "$PROXY_UNIT"
+        restore_unit "$HALOYD_UNIT"
+        if [ "$INIT_SYSTEM" = "systemd" ]; then
+            systemctl daemon-reload || warn "Failed to reload restored service definitions."
         fi
-    fi
-
-    if [ -n "$BACKUP_FILE" ] && [ -f "$BACKUP_FILE" ]; then
-        if mv -f "$BACKUP_FILE" "$TARGET_PATH"; then
-            chmod "$CURRENT_MODE" "$TARGET_PATH" 2>/dev/null || true
-            if [ "$TARGET_PATH" = "$PROXY_PATH" ]; then
-                set_bind_capability "$PROXY_PATH" 2>/dev/null || warn "Failed to restore bind capability during rollback"
-            elif [ "$MODE" = "migrate" ]; then
-                # The restored pre-split haloyd binds 80/443 itself, and cp -p
-                # does not preserve the capability xattr: re-grant it.
-                set_bind_capability "$HALOYD_PATH" 2>/dev/null || warn "Failed to restore bind capability during rollback"
-            fi
-            echo "Restored $TARGET_SERVICE from backup"
-        else
-            warn "Failed to restore $TARGET_SERVICE from backup"
-        fi
-    else
-        warn "No backup found, cannot restore $TARGET_SERVICE binary"
     fi
 
     if [ "$SERVICE_STOPPED" = "true" ]; then
+        if mv -f "$BACKUP_FILE" "$TARGET_PATH"; then
+            # cp -p does not preserve the capability xattr.
+            if [ "$TARGET_PATH" = "$PROXY_PATH" ] || [ "$MODE" = "migrate" ]; then
+                set_bind_capability "$TARGET_PATH" || warn "Failed to restore bind capability during rollback"
+            fi
+            echo "Restored $TARGET_SERVICE from backup"
+        else
+            warn "Failed to restore $TARGET_SERVICE from $BACKUP_FILE"
+        fi
         service_restart "$TARGET_SERVICE" || warn "Failed to restart service during rollback"
+    else
+        # The original binary is still in place.
+        rm -f "$BACKUP_FILE"
     fi
 
     echo "Rollback completed. Please check service status manually."
 }
 
-# upgrade_proxy_binary FORCE
-# Installs the proxy asset from LATEST_VERSION. FORCE=true is used when
-# compatibility metadata requires a rollout even if the proxy build happens
-# to report the release version already.
-upgrade_proxy_binary() {
-    up_force="$1"
-    TARGET_SERVICE="$PROXY_SERVICE_NAME"
-    TARGET_PATH="$PROXY_PATH"
-    CURRENT_MODE=$(file_mode "$PROXY_PATH") || error_exit "Failed to read permissions for $PROXY_PATH"
+commit_upgrade() {
+    BACKUP_FILE=""
+    SERVICE_STOPPED=false
+    PROXY_STARTED=false
+    rm -f "$TARGET_PATH.backup"
+    if [ -n "$HALOYD_UNIT" ]; then rm -f "$HALOYD_UNIT.backup"; fi
+    if [ -n "$PROXY_UNIT" ]; then rm -f "$PROXY_UNIT.backup"; fi
+}
 
-    up_current_version=$("$PROXY_PATH" version 2>/dev/null | head -n 1 || echo "unknown")
-    echo "Current haloy-proxy version: $up_current_version"
-
-    if [ "$up_force" != "true" ] && [ "$(normalize_version "$up_current_version")" = "$NORM_LATEST" ]; then
-        echo "haloy-proxy is already running the latest build."
-        return 0
-    fi
-
-    BACKUP_FILE="${PROXY_PATH}.backup"
-    if [ -e "$BACKUP_FILE" ]; then
-        error_exit "Backup file already exists: $BACKUP_FILE. Remove it after confirming no upgrade is in progress."
-    fi
-
-    if [ -z "$PROXY_TMP" ]; then
-        PROXY_TMP=$(download_and_verify haloy-proxy "$CURRENT_MODE")
-    fi
-    read_proxy_metadata "$PROXY_TMP"
-    up_download_generation="$PROXY_META_GENERATION"
-    up_download_schema="$PROXY_META_SCHEMA_VERSION"
-
-    if [ -n "${REQUIRED_PROXY_GENERATION:-}" ] && [ "$up_download_generation" -lt "$REQUIRED_PROXY_GENERATION" ]; then
-        error_exit "Downloaded proxy generation $up_download_generation does not satisfy required generation $REQUIRED_PROXY_GENERATION."
-    fi
-    if [ -n "${REQUIRED_PROXY_SCHEMA_VERSION:-}" ] && [ "$up_download_schema" -lt "$REQUIRED_PROXY_SCHEMA_VERSION" ]; then
-        error_exit "Downloaded proxy schema $up_download_schema does not satisfy required schema $REQUIRED_PROXY_SCHEMA_VERSION."
-    fi
-
-    echo ""
-    echo "Stopping haloy-proxy service (traffic pauses briefly)..."
-    if ! service_stop "$PROXY_SERVICE_NAME"; then
-        error_exit "Failed to stop haloy-proxy service."
-    fi
+stop_target() {
+    # A signal can arrive while the service manager is stopping the daemon.
     SERVICE_STOPPED=true
-
-    echo "Backing up current binary to ${BACKUP_FILE}"
-    if ! cp -p "$PROXY_PATH" "$BACKUP_FILE"; then
-        rollback
-        exit 1
+    if ! service_stop "$TARGET_SERVICE"; then
+        SERVICE_STOPPED=false
+        error_exit "Failed to stop $TARGET_SERVICE service."
     fi
+}
 
-    echo "Installing new binary..."
-    if ! mv -f "$PROXY_TMP" "$PROXY_PATH"; then
-        rollback
-        exit 1
-    fi
-    PROXY_TMP=""
-
-    if ! chmod "$CURRENT_MODE" "$PROXY_PATH"; then
-        rollback
-        exit 1
-    fi
-    if ! set_bind_capability "$PROXY_PATH"; then
-        rollback
-        exit 1
-    fi
-
-    echo "Starting haloy-proxy service..."
-    if ! service_start "$PROXY_SERVICE_NAME"; then
-        rollback
-        exit 1
-    fi
-
+start_target() {
+    echo "Starting $TARGET_SERVICE service..."
+    service_start "$TARGET_SERVICE" || error_exit "Failed to start $TARGET_SERVICE service."
     if [ "$SLEEP_SECONDS" != "0" ]; then
-        echo "Waiting for haloy-proxy to start..."
+        echo "Waiting for $TARGET_SERVICE to start..."
         sleep "$SLEEP_SECONDS"
     fi
 
-    up_new_version=$("$PROXY_PATH" version 2>/dev/null | head -n 1 || echo "unknown")
-    echo "haloy-proxy version: $up_new_version"
-    read_proxy_metadata "$PROXY_PATH"
-    if [ "$(normalize_version "$up_new_version")" != "$NORM_LATEST" ] ||
-       ! service_is_active "$PROXY_SERVICE_NAME"; then
-        rollback
-        exit 1
+    new_version=$("$TARGET_PATH" version)
+    echo "$TARGET_SERVICE version: $new_version"
+    if [ "${new_version#v}" != "$NORM_LATEST" ]; then
+        error_exit "Installed $TARGET_SERVICE version does not match $LATEST_VERSION."
     fi
+    if [ "$TARGET_PATH" = "$HALOYD_PATH" ]; then
+        service_is_active "$TARGET_SERVICE" || error_exit "$TARGET_SERVICE is not running."
+    fi
+}
 
-    rm -f "$BACKUP_FILE"
-    BACKUP_FILE=""
-    SERVICE_STOPPED=false
+upgrade_proxy_binary() {
+    if [ "$PROXY_COMPARISON" = "newer" ]; then
+        error_exit "Refusing to downgrade haloy-proxy from $PROXY_CURRENT_VERSION to $LATEST_VERSION."
+    fi
+    proxy_mode=$(file_mode "$PROXY_PATH") || error_exit "Failed to read permissions for $PROXY_PATH"
+    PROXY_TMP=$(download_and_verify haloy-proxy "$proxy_mode")
+    read_proxy_metadata "$PROXY_TMP"
+    check_proxy_requirements
+
+    begin_upgrade "$PROXY_SERVICE_NAME" "$PROXY_PATH"
+    echo "Stopping haloy-proxy service (traffic pauses briefly)..."
+    stop_target
+    mv -f "$PROXY_TMP" "$PROXY_PATH"
+    PROXY_TMP=""
+    set_bind_capability "$PROXY_PATH" || error_exit "Failed to grant bind capability to haloy-proxy."
+    start_target
+    verify_proxy "$LATEST_VERSION"
+    commit_upgrade
+    PROXY_CURRENT_VERSION="$LATEST_VERSION"
     echo "haloy-proxy upgrade completed successfully."
 }
 
 cleanup() {
-    if [ -n "$HALOYD_TMP" ]; then
-        rm -f "$HALOYD_TMP"
-    fi
-    if [ -n "$PROXY_TMP" ]; then
-        rm -f "$PROXY_TMP"
-    fi
+    # Roll back on explicit errors, set -e failures and handled signals.
+    trap - EXIT
+    trap '' HUP INT TERM
+    set +e
+    if [ -n "$BACKUP_FILE" ]; then rollback; fi
+    if [ -n "$BACKUP_TMP" ]; then rm -f "$BACKUP_TMP"; fi
+    if [ -n "$HALOYD_TMP" ]; then rm -f "$HALOYD_TMP"; fi
+    if [ -n "$PROXY_TMP" ]; then rm -f "$PROXY_TMP"; fi
+    rm -f "$LOCK_DIR/checksums.txt"
+    rmdir "$LOCK_DIR" || warn "Failed to remove upgrade lock at $LOCK_DIR."
 }
-
-trap cleanup EXIT
 
 COMPONENT="${COMPONENT:-haloyd}"
 for arg in "$@"; do
@@ -699,6 +790,7 @@ require_root
 require_command haloyd
 require_command curl
 require_command sed
+require_command awk
 require_command uname
 require_command mktemp
 require_command dirname
@@ -736,6 +828,15 @@ if [ ! -w "$HALOYD_DIR" ]; then
     error_exit "Install directory is not writable: $HALOYD_DIR"
 fi
 
+# Both component upgrades share the same binaries and service definitions.
+# mkdir is atomic and works on minimal systems without flock.
+LOCK_DIR="$HALOYD_DIR/.haloy-upgrade.lock"
+if ! mkdir -m 700 "$LOCK_DIR"; then
+    error_exit "Cannot acquire upgrade lock at $LOCK_DIR. Check for another upgrade before removing a stale lock."
+fi
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
 # Pre-split installs have no haloy-proxy: migrate by installing it first.
 MODE="$COMPONENT"
 if [ ! -f "$PROXY_PATH" ]; then
@@ -747,7 +848,7 @@ LATEST_VERSION=$(fetch_release_tag "https://api.github.com/repos/${GITHUB_REPO}/
 
 if [ -z "$LATEST_VERSION" ]; then
     echo "No stable release found, checking for prereleases..."
-    LATEST_VERSION=$(fetch_release_tag "https://api.github.com/repos/${GITHUB_REPO}/releases")
+    LATEST_VERSION=$(fetch_release_tag "https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=1")
 fi
 
 if [ -z "$LATEST_VERSION" ]; then
@@ -755,223 +856,101 @@ if [ -z "$LATEST_VERSION" ]; then
 fi
 
 echo "Latest version: $LATEST_VERSION"
-NORM_LATEST=$(normalize_version "$LATEST_VERSION")
+NORM_LATEST=${LATEST_VERSION#v}
 
-case "$MODE" in
-
-haloyd)
-    TARGET_SERVICE="$SERVICE_NAME"
-    TARGET_PATH="$HALOYD_PATH"
-    CURRENT_MODE=$(file_mode "$HALOYD_PATH") || error_exit "Failed to read permissions for $HALOYD_PATH"
-
-    CURRENT_VERSION=$(haloyd version 2>/dev/null | head -n 1 || echo "unknown")
-    echo "Current haloyd version: $CURRENT_VERSION"
-
-    HALOYD_NEEDS_UPGRADE=false
-    if [ "$(normalize_version "$CURRENT_VERSION")" != "$NORM_LATEST" ]; then
-        HALOYD_NEEDS_UPGRADE=true
-        HALOYD_TMP=$(download_and_verify haloyd "$CURRENT_MODE")
-        REQUIREMENTS_BINARY="$HALOYD_TMP"
-    else
-        REQUIREMENTS_BINARY="$HALOYD_PATH"
-    fi
-
-    read_haloyd_requirements "$REQUIREMENTS_BINARY"
+if [ "$MODE" != "migrate" ]; then
+    PROXY_CURRENT_VERSION=$("$PROXY_PATH" version)
+    PROXY_COMPARISON=$(compare_version "$PROXY_CURRENT_VERSION")
     read_proxy_metadata "$PROXY_PATH"
-    echo "Proxy compatibility: generation ${PROXY_META_GENERATION}/${REQUIRED_PROXY_GENERATION}, schema ${PROXY_META_SCHEMA_VERSION}/${REQUIRED_PROXY_SCHEMA_VERSION}"
+fi
 
+if [ "$MODE" = "proxy" ]; then
+    echo "Current haloy-proxy version: $PROXY_CURRENT_VERSION"
+    read_haloyd_requirements "$HALOYD_PATH" allow-legacy
+    if [ "$PROXY_COMPARISON" = "older" ] ||
+       [ "$PROXY_META_GENERATION" -lt "$REQUIRED_PROXY_GENERATION" ] ||
+       [ "$PROXY_META_SCHEMA_VERSION" -lt "$REQUIRED_PROXY_SCHEMA_VERSION" ]; then
+        upgrade_proxy_binary
+    else
+        verify_proxy "$PROXY_CURRENT_VERSION"
+        echo "haloy-proxy is already running $PROXY_CURRENT_VERSION. No upgrade needed."
+    fi
+    echo "Haloy server upgrade completed successfully!"
+    exit 0
+fi
+
+CURRENT_MODE=$(file_mode "$HALOYD_PATH") || error_exit "Failed to read permissions for $HALOYD_PATH"
+CURRENT_VERSION=$("$HALOYD_PATH" version)
+echo "Current haloyd version: $CURRENT_VERSION"
+HALOYD_COMPARISON=$(compare_version "$CURRENT_VERSION")
+if [ "$HALOYD_COMPARISON" = "newer" ] && [ "$MODE" = "migrate" ]; then
+    error_exit "Refusing to downgrade haloyd from $CURRENT_VERSION to $LATEST_VERSION during migration."
+fi
+
+if [ "$HALOYD_COMPARISON" = "older" ] || [ "$MODE" = "migrate" ]; then
+    HALOYD_TMP=$(download_and_verify haloyd "$CURRENT_MODE")
+    read_haloyd_requirements "$HALOYD_TMP"
+else
+    read_haloyd_requirements "$HALOYD_PATH"
+fi
+
+if [ "$MODE" = "migrate" ]; then
+    echo "haloy-proxy is not installed yet: migrating to the split proxy setup."
+    echo "Ports 80/443 move from haloyd to haloy-proxy. Expect a few seconds of downtime."
+
+    # Validate both downloads and back up haloyd before changing the install.
+    PROXY_TMP=$(download_and_verify haloy-proxy "$CURRENT_MODE")
+    read_proxy_metadata "$PROXY_TMP"
+    check_proxy_requirements
+    begin_upgrade "$SERVICE_NAME" "$HALOYD_PATH"
+    echo "Installing haloy-proxy binary and service..."
+    mv -f "$PROXY_TMP" "$PROXY_PATH"
+    PROXY_TMP=""
+    set_bind_capability "$PROXY_PATH" || error_exit "Failed to grant bind capability to haloy-proxy."
+    install_proxy_service
+
+    # Minimize the interval between releasing and rebinding ports 80/443.
+    echo "Stopping haloyd service..."
+    stop_target
+    echo "Starting haloy-proxy service..."
+    PROXY_STARTED=true
+    service_start "$PROXY_SERVICE_NAME" || error_exit "Failed to start haloy-proxy service."
+    service_enable "$PROXY_SERVICE_NAME"
+    PROXY_CURRENT_VERSION="$LATEST_VERSION"
+else
+    echo "Proxy compatibility: generation ${PROXY_META_GENERATION}/${REQUIRED_PROXY_GENERATION}, schema ${PROXY_META_SCHEMA_VERSION}/${REQUIRED_PROXY_SCHEMA_VERSION}"
     if [ "$PROXY_META_GENERATION" -lt "$REQUIRED_PROXY_GENERATION" ] ||
        [ "$PROXY_META_SCHEMA_VERSION" -lt "$REQUIRED_PROXY_SCHEMA_VERSION" ]; then
         echo "haloy-proxy is below the target server requirements; upgrading it first."
-        upgrade_proxy_binary true
+        upgrade_proxy_binary
     else
+        verify_proxy "$PROXY_CURRENT_VERSION"
         echo "haloy-proxy is compatible; leaving it running."
-        PROXY_CURRENT_VERSION=$("$PROXY_PATH" version 2>/dev/null | head -n 1 || echo "unknown")
-        if [ "$(normalize_version "$PROXY_CURRENT_VERSION")" != "$NORM_LATEST" ]; then
+        if [ "$PROXY_COMPARISON" = "older" ]; then
             echo "Note: haloy-proxy is running $PROXY_CURRENT_VERSION (release is $LATEST_VERSION)."
             echo "      It is compatible, but it will not pick up proxy changes from newer releases."
             echo "      To upgrade it (brief traffic pause): curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy"
         fi
     fi
 
-    if [ "$HALOYD_NEEDS_UPGRADE" != "true" ]; then
-        echo "haloyd is already running the latest version."
+    if [ "$HALOYD_COMPARISON" != "older" ]; then
+        service_is_active "$SERVICE_NAME" || error_exit "$SERVICE_NAME is not running."
+        echo "haloyd is already running $CURRENT_VERSION. No upgrade needed."
         echo "Haloy server upgrade completed successfully!"
         exit 0
     fi
 
-    # A proxy upgrade changes the rollback globals; restore the haloyd target
-    # before beginning the independently rollback-safe control-plane upgrade.
-    TARGET_SERVICE="$SERVICE_NAME"
-    TARGET_PATH="$HALOYD_PATH"
-    CURRENT_MODE=$(file_mode "$HALOYD_PATH") || error_exit "Failed to read permissions for $HALOYD_PATH"
-
-    BACKUP_FILE="${HALOYD_PATH}.backup"
-    if [ -e "$BACKUP_FILE" ]; then
-        error_exit "Backup file already exists: $BACKUP_FILE. Remove it after confirming no upgrade is in progress."
-    fi
-
-    echo ""
+    begin_upgrade "$SERVICE_NAME" "$HALOYD_PATH"
     echo "Stopping haloyd service (haloy-proxy keeps serving traffic)..."
-    if ! service_stop "$SERVICE_NAME"; then
-        error_exit "Failed to stop haloyd service."
-    fi
-    SERVICE_STOPPED=true
-
-    echo "Backing up current binary to ${BACKUP_FILE}"
-    if ! cp -p "$HALOYD_PATH" "$BACKUP_FILE"; then
-        rollback
-        exit 1
-    fi
-
-    echo "Installing new binary..."
-    if ! mv -f "$HALOYD_TMP" "$HALOYD_PATH"; then
-        rollback
-        exit 1
-    fi
-    HALOYD_TMP=""
-
-    if ! chmod "$CURRENT_MODE" "$HALOYD_PATH"; then
-        rollback
-        exit 1
-    fi
-
-    echo ""
-    echo "Starting haloyd service..."
-    if ! service_start "$SERVICE_NAME"; then
-        rollback
-        exit 1
-    fi
-    ;;
-
-proxy)
-    upgrade_proxy_binary false
-    echo ""
-    echo "Haloy server upgrade completed successfully!"
-    exit 0
-    ;;
-
-migrate)
-    echo ""
-    echo "haloy-proxy is not installed yet: migrating to the split proxy setup."
-    echo "Ports 80/443 move from haloyd to haloy-proxy; expect a few seconds"
-    echo "of downtime during this one-time migration."
-
-    TARGET_SERVICE="$SERVICE_NAME"
-    TARGET_PATH="$HALOYD_PATH"
-    CURRENT_MODE=$(file_mode "$HALOYD_PATH") || error_exit "Failed to read permissions for $HALOYD_PATH"
-
-    CURRENT_VERSION=$(haloyd version 2>/dev/null | head -n 1 || echo "unknown")
-    echo "Current haloyd version: $CURRENT_VERSION"
-
-    BACKUP_FILE="${HALOYD_PATH}.backup"
-    if [ -e "$BACKUP_FILE" ]; then
-        error_exit "Backup file already exists: $BACKUP_FILE. Remove it after confirming no upgrade is in progress."
-    fi
-
-    # Download and verify BOTH binaries before touching any service.
-    HALOYD_TMP=$(download_and_verify haloyd "$CURRENT_MODE")
-    PROXY_TMP=$(download_and_verify haloy-proxy "$CURRENT_MODE")
-
-    # Install the proxy binary and service without starting it: the old
-    # haloyd still holds ports 80/443.
-    echo ""
-    echo "Installing haloy-proxy binary and service..."
-    if ! mv -f "$PROXY_TMP" "$PROXY_PATH"; then
-        error_exit "Failed to install haloy-proxy binary."
-    fi
-    PROXY_TMP=""
-    chmod "$CURRENT_MODE" "$PROXY_PATH" || error_exit "Failed to set permissions on haloy-proxy binary."
-    if ! set_bind_capability "$PROXY_PATH"; then
-        error_exit "Failed to grant bind capability to haloy-proxy."
-    fi
-    install_proxy_service
-
-    # Downtime window opens: old haloyd releases 80/443...
-    echo ""
-    echo "Stopping haloyd service..."
-    if ! service_stop "$SERVICE_NAME"; then
-        rollback
-        exit 1
-    fi
-    SERVICE_STOPPED=true
-
-    # ...and haloy-proxy re-binds them immediately. It starts with empty
-    # routes (no snapshot yet); routes return as soon as haloyd is back up.
-    echo "Starting haloy-proxy service..."
-    if ! service_start "$PROXY_SERVICE_NAME"; then
-        rollback
-        exit 1
-    fi
-    PROXY_STARTED=true
-    service_enable "$PROXY_SERVICE_NAME"
-
-    echo "Backing up current binary to ${BACKUP_FILE}"
-    if ! cp -p "$HALOYD_PATH" "$BACKUP_FILE"; then
-        rollback
-        exit 1
-    fi
-
-    echo "Installing new haloyd binary..."
-    if ! mv -f "$HALOYD_TMP" "$HALOYD_PATH"; then
-        rollback
-        exit 1
-    fi
-    HALOYD_TMP=""
-
-    if ! chmod "$CURRENT_MODE" "$HALOYD_PATH"; then
-        rollback
-        exit 1
-    fi
-
-    echo ""
-    echo "Starting haloyd service..."
-    if ! service_start "$SERVICE_NAME"; then
-        rollback
-        exit 1
-    fi
-    ;;
-esac
-
-if [ "$SLEEP_SECONDS" != "0" ]; then
-    echo "Waiting for service to start..."
-    sleep "$SLEEP_SECONDS"
+    stop_target
 fi
 
-echo ""
-echo "Verifying upgrade..."
-
-if [ "$MODE" = "proxy" ]; then
-    NEW_VERSION=$("$PROXY_PATH" version 2>/dev/null | head -n 1 || echo "unknown")
-    echo "haloy-proxy version: $NEW_VERSION"
-else
-    NEW_VERSION=$(haloyd version 2>/dev/null | head -n 1 || echo "unknown")
-    echo "haloyd version: $NEW_VERSION"
-fi
-
-if [ "$(normalize_version "$NEW_VERSION")" != "$NORM_LATEST" ]; then
-    rollback
-    exit 1
-fi
-
-if service_is_active "$TARGET_SERVICE"; then
-    echo "Service status: running"
-else
-    rollback
-    exit 1
-fi
-
-if [ "$MODE" = "migrate" ]; then
-    if service_is_active "$PROXY_SERVICE_NAME"; then
-        echo "haloy-proxy status: running"
-    else
-        rollback
-        exit 1
-    fi
-fi
-
-rm -f "$BACKUP_FILE"
-rm -f "$UNIT_BACKUP_FILE"
+echo "Installing new haloyd binary..."
+mv -f "$HALOYD_TMP" "$HALOYD_PATH"
+HALOYD_TMP=""
+start_target
+verify_proxy "$PROXY_CURRENT_VERSION"
+commit_upgrade
 
 echo ""
 echo "Haloy server upgrade completed successfully!"

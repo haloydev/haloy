@@ -625,7 +625,13 @@ start() {
         echo "$NAME is already running"
         return 1
     fi
-    su -s /bin/sh -c "nohup $DAEMON $DAEMON_ARGS >> $LOGFILE 2>&1 & echo \$! > $PIDFILE" "$USER"
+    # The init script opens both files as root. Only the daemon runs as haloy.
+    if ! su -s /bin/sh -c "nohup $DAEMON $DAEMON_ARGS </dev/null >&2 & echo \$!" "$USER" >"$PIDFILE" 2>>"$LOGFILE" ||
+       ! kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+        rm -f "$PIDFILE"
+        echo "Failed to start $NAME" >&2
+        return 1
+    fi
     echo "$NAME started"
 }
 
