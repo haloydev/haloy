@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/haloydev/haloy/internal/apitypes"
+	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/proxywire"
 )
 
@@ -78,5 +80,34 @@ func TestHandleVersionOmitsCompatibilityWhenProxyUnavailable(t *testing.T) {
 	}
 	if response.RequiredProxySchemaVersion != proxywire.SchemaVersion {
 		t.Fatalf("required schema = %d, want %d", response.RequiredProxySchemaVersion, proxywire.SchemaVersion)
+	}
+}
+
+func TestClientAuthCapabilityRequiresCompatibleProxy(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status *proxywire.Status
+		want   bool
+	}{
+		{"unavailable", nil, false},
+		{"old schema", &proxywire.Status{Generation: proxywire.ProxyGeneration, SchemaVersion: 1}, false},
+		{"old generation", &proxywire.Status{Generation: 3, SchemaVersion: proxywire.SchemaVersion}, false},
+		{"current", &proxywire.Status{Generation: proxywire.ProxyGeneration, SchemaVersion: proxywire.SchemaVersion}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &APIServer{}
+			if tt.status != nil {
+				s.SetProxyStatusFunc(func(context.Context) (*proxywire.Status, error) { return tt.status, nil })
+			}
+			rr := httptest.NewRecorder()
+			s.handleVersion().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/version", nil))
+			var response apitypes.VersionResponse
+			if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(response.Capabilities, constants.CapabilityClientAuth) != tt.want {
+				t.Fatalf("capabilities = %v, want domain client authentication = %v", response.Capabilities, tt.want)
+			}
+		})
 	}
 }

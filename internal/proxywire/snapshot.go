@@ -23,7 +23,8 @@ import (
 
 const (
 	// SchemaVersion is the highest snapshot schema version this build understands.
-	SchemaVersion = 1
+	// A v1 proxy would ignore a route's authentication policy and serve it publicly.
+	SchemaVersion = 2
 
 	// ProxyGeneration is the minimum proxy rollout generation required by this
 	// build of haloyd. Bump it when a proxy change must be deployed even though
@@ -37,7 +38,8 @@ const (
 	//      backend connection pool, and no proxy-side gzip negotiation.
 	//   3: precompiled reverse proxies, lock-free certificate cache reads,
 	//      lower-overhead request logging, and larger per-host idle pools.
-	ProxyGeneration = 3
+	//   4: per-domain client certificates and authenticated visitor addresses.
+	ProxyGeneration = 4
 
 	// LegacyProxyGeneration is assigned to split-proxy builds released before
 	// generation metadata was added.
@@ -77,9 +79,11 @@ type Snapshot struct {
 // Route maps a canonical domain (plus aliases) to its backends. A route with
 // no backends is valid: the proxy serves 502 instead of 404 for it.
 type Route struct {
-	Canonical string    `json:"canonical"`
-	Aliases   []string  `json:"aliases,omitempty"`
-	Backends  []Backend `json:"backends,omitempty"`
+	Canonical    string    `json:"canonical"`
+	Aliases      []string  `json:"aliases,omitempty"`
+	Backends     []Backend `json:"backends,omitempty"`
+	ClientCAPEM  string    `json:"client_ca_pem,omitempty"`
+	TrustedProxy string    `json:"trusted_proxy,omitempty"`
 }
 
 // Backend is a single upstream address.
@@ -104,11 +108,10 @@ func (s *Snapshot) CheckSchemaVersion() error {
 func (s *Snapshot) Hash() string {
 	routes := make([]Route, len(s.Routes))
 	for i, r := range s.Routes {
-		routes[i] = Route{
-			Canonical: r.Canonical,
-			Aliases:   slices.Sorted(slices.Values(r.Aliases)),
-			Backends:  slices.Clone(r.Backends),
-		}
+		// Copy all route policy fields, including any future additions.
+		routes[i] = r
+		routes[i].Aliases = slices.Sorted(slices.Values(r.Aliases))
+		routes[i].Backends = slices.Clone(r.Backends)
 		slices.SortFunc(routes[i].Backends, func(a, b Backend) int {
 			return strings.Compare(a.IP+":"+a.Port, b.IP+":"+b.Port)
 		})

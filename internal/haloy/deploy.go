@@ -16,6 +16,7 @@ import (
 	"github.com/haloydev/haloy/internal/cmdexec"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/configloader"
+	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/logging"
 	"github.com/haloydev/haloy/internal/ui"
 	"github.com/spf13/cobra"
@@ -82,6 +83,10 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 				if len(rawTargets) == 0 {
 					return fmt.Errorf("no targets to deploy (all targets are protected)")
 				}
+			}
+
+			if err := configloader.ResolveClientCAFiles(*configPath, resolvedTargets); err != nil {
+				return err
 			}
 
 			for _, targetName := range slices.Sorted(maps.Keys(rawTargets)) {
@@ -175,7 +180,9 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 							return fmt.Errorf("could not find deployment ID for app '%s'", resolvedTargetConfig.Name)
 						}
 
-						// Recreate the DeployConfig with just the target for rollbacks
+						// Preserve secret references, but snapshot the public CA so
+						// rollback never depends on a file on the deploying machine.
+						rawTargetConfig.Domains = resolvedTargetConfig.Domains
 						rollbackDeployConfig := config.DeployConfig{
 							TargetConfig:    rawTargetConfig,
 							SecretProviders: rawDeployConfig.SecretProviders,
@@ -229,6 +236,15 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 	return cmd
 }
 
+// Older daemons may ignore unknown domain fields. Never send a protected
+// deployment to a server that has not confirmed support.
+func checkClientAuthSupport(ctx context.Context, api *apiclient.APIClient, target *config.TargetConfig) error {
+	if target.RequiresClientAuth() && !hasCapability(getServerCapabilities(ctx, api), constants.CapabilityClientAuth) {
+		return fmt.Errorf("server %s: cannot confirm domain client authentication support; check haloyd and haloy-proxy versions and health", target.Server)
+	}
+	return nil
+}
+
 func deployTarget(
 	ctx context.Context,
 	targetConfig config.TargetConfig,
@@ -260,6 +276,10 @@ func deployTarget(
 	api, err := apiclient.New(server, token)
 	if err != nil {
 		return &PrefixedError{Err: fmt.Errorf("unable to create API client: %w", err), Prefix: prefix}
+	}
+
+	if err := checkClientAuthSupport(ctx, api, &targetConfig); err != nil {
+		return &PrefixedError{Err: err, Prefix: prefix}
 	}
 
 	request := apitypes.DeployRequest{

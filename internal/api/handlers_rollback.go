@@ -40,6 +40,11 @@ func (s *APIServer) handleRollback() http.HandlerFunc {
 			return
 		}
 
+		if deployConfig.RequiresClientAuth() && !compatibleProxy(s.currentProxy(r.Context())) {
+			http.Error(w, "Client authentication requires a running, compatible haloy-proxy", http.StatusServiceUnavailable)
+			return
+		}
+
 		deploymentLogger := logging.NewDeploymentLogger(req.NewDeploymentID, s.logLevel, s.logBroker)
 
 		go func() {

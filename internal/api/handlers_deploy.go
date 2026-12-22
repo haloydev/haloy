@@ -36,6 +36,11 @@ func (s *APIServer) handleDeploy() http.HandlerFunc {
 			return
 		}
 
+		if req.TargetConfig.RequiresClientAuth() && !compatibleProxy(s.currentProxy(r.Context())) {
+			http.Error(w, "Client authentication requires a running, compatible haloy-proxy", http.StatusServiceUnavailable)
+			return
+		}
+
 		deploymentLogger := logging.NewDeploymentLogger(req.DeploymentID, s.logLevel, s.logBroker)
 
 		ctx, cancel := context.WithTimeout(context.Background(), defaultContextTimeout)

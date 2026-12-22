@@ -1,6 +1,7 @@
 package config
 
 import (
+	json "encoding/json/v2"
 	"fmt"
 	"sort"
 	"strconv"
@@ -21,6 +22,10 @@ const (
 	LabelDomainCanonical = "dev.haloy.domain.%d"
 	// Use fmt.Sprintf(LabelDomainAlias, domainIndex, aliasIndex) to get "dev.haloy.domain.<domainIndex>.alias.<aliasIndex>"
 	LabelDomainAlias = "dev.haloy.domain.%d.alias.%d"
+
+	// Store each authenticated domain and its aliases together with their
+	// policy. Older daemons ignore this label and cannot serve a public route.
+	LabelAuthenticatedDomain = "dev.haloy.authenticated-domain.%d"
 )
 
 type ContainerLabels struct {
@@ -61,28 +66,37 @@ func ParseContainerLabels(labels map[string]string) (*ContainerLabels, error) {
 	// Parse domains
 	domainMap := make(map[int]*Domain)
 
-	// Process domain and alias labels.
 	for key, value := range labels {
-		if !strings.HasPrefix(key, "dev.haloy.domain.") {
-			continue
-		}
-		if strings.Contains(key, ".alias.") {
-			// Parse alias key: "dev.haloy.domain.<domainIdx>.alias.<aliasIdx>"
-			var domainIdx, aliasIdx int
-			if _, err := fmt.Sscanf(key, LabelDomainAlias, &domainIdx, &aliasIdx); err != nil {
-				// Skip keys that don't conform.
+		var i, j int
+		switch {
+		case strings.HasPrefix(key, "dev.haloy.authenticated-domain."):
+			if _, err := fmt.Sscanf(key, LabelAuthenticatedDomain, &i); err != nil || i < 0 || key != fmt.Sprintf(LabelAuthenticatedDomain, i) {
+				return nil, fmt.Errorf("invalid authenticated domain label %q", key)
+			}
+			if domainMap[i] != nil {
+				return nil, fmt.Errorf("conflicting domain labels for index %d", i)
+			}
+			var domain Domain
+			if err := json.Unmarshal([]byte(value), &domain, json.RejectUnknownMembers(true)); err != nil || domain.ClientAuth == nil {
+				return nil, fmt.Errorf("invalid authenticated domain in label %q", key)
+			}
+			domainMap[i] = &domain
+		case strings.HasPrefix(key, "dev.haloy.domain."):
+			if _, err := fmt.Sscanf(key, LabelDomainCanonical, &i); err != nil || i < 0 {
+				return nil, fmt.Errorf("invalid domain label %q", key)
+			}
+			domain := getOrCreateDomain(domainMap, i)
+			if domain.ClientAuth != nil {
+				return nil, fmt.Errorf("conflicting domain labels for index %d", i)
+			}
+			if key == fmt.Sprintf(LabelDomainCanonical, i) {
+				domain.Canonical = value
 				continue
 			}
-			domain := getOrCreateDomain(domainMap, domainIdx)
+			if _, err := fmt.Sscanf(key, LabelDomainAlias, &i, &j); err != nil || j < 0 || key != fmt.Sprintf(LabelDomainAlias, i, j) {
+				return nil, fmt.Errorf("invalid domain alias label %q", key)
+			}
 			domain.Aliases = append(domain.Aliases, value)
-		} else {
-			// Parse canonical domain key: "dev.haloy.domain.<domainIdx>"
-			var domainIdx int
-			if _, err := fmt.Sscanf(key, LabelDomainCanonical, &domainIdx); err != nil {
-				continue
-			}
-			domain := getOrCreateDomain(domainMap, domainIdx)
-			domain.Canonical = value
 		}
 	}
 
@@ -128,6 +142,14 @@ func (cl *ContainerLabels) ToLabels() map[string]string {
 
 	// Iterate through the domains slice.
 	for i, domain := range cl.Domains {
+		if domain.ClientAuth != nil || domain.TrustedProxy != "" {
+			// Validated domains are JSON-safe strings. A marshal failure
+			// leaves an invalid label, never an unauthenticated route.
+			data, _ := json.Marshal(domain)
+			labels[fmt.Sprintf(LabelAuthenticatedDomain, i)] = string(data)
+			continue
+		}
+
 		// Set canonical domain.
 		canonicalKey := fmt.Sprintf(LabelDomainCanonical, i)
 		labels[canonicalKey] = domain.Canonical

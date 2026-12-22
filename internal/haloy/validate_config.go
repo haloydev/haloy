@@ -45,7 +45,7 @@ func ValidateDeployConfigCmd(configPath *string) *cobra.Command {
 						continue
 					}
 
-					if err := mergedTargetConfig.Validate(format); err != nil {
+					if err := mergedTargetConfig.ValidateLocal(format); err != nil {
 						collectedErrors = append(collectedErrors, fmt.Errorf("target '%s' validation failed: %w", targetName, err))
 					} else if err := validateBuildPaths(*configPath, mergedTargetConfig); err != nil {
 						collectedErrors = append(collectedErrors, fmt.Errorf("target '%s': %w", targetName, err))
@@ -58,7 +58,7 @@ func ValidateDeployConfigCmd(configPath *string) *cobra.Command {
 				if err != nil {
 					collectedErrors = append(collectedErrors, fmt.Errorf("unable to extract config: %w", err))
 				} else {
-					if err := mergedSingleTargetConfig.Validate(format); err != nil {
+					if err := mergedSingleTargetConfig.ValidateLocal(format); err != nil {
 						collectedErrors = append(collectedErrors, err)
 					} else if err := validateBuildPaths(*configPath, mergedSingleTargetConfig); err != nil {
 						collectedErrors = append(collectedErrors, err)
@@ -75,6 +75,9 @@ func ValidateDeployConfigCmd(configPath *string) *cobra.Command {
 					collectedErrors = append(collectedErrors, fmt.Errorf("unable to resolve secrets: %w", err))
 				} else {
 					resolvedTargets, err = configloader.ExtractTargets(resolvedDeployConfig, format)
+					if err == nil {
+						err = configloader.ResolveClientCAFiles(configFileName, resolvedTargets)
+					}
 					if err != nil {
 						collectedErrors = append(collectedErrors, err)
 					} else {

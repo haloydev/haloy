@@ -107,6 +107,9 @@ Use 'haloy rollback-targets' to list available deployment IDs.`,
 						if err != nil {
 							return &PrefixedError{Err: fmt.Errorf("failed to merge to target: %w", err), Prefix: prefix}
 						}
+						if err := checkClientAuthSupport(ctx, api, &newResolvedTargetConfig); err != nil {
+							return &PrefixedError{Err: err, Prefix: prefix}
+						}
 						request := apitypes.RollbackRequest{
 							TargetDeploymentID: targetDeploymentID,
 							NewDeploymentID:    newDeploymentID,

@@ -27,6 +27,7 @@ func TestRollbackTargetsExcludeRunningAndMissingImages(t *testing.T) {
 				History: &config.ImageHistory{Strategy: config.HistoryStrategyLocal, Count: new(3)},
 			},
 		}}
+		raw.Domains = []config.Domain{{Canonical: "app.example.com", ClientAuth: &config.ClientAuth{CAPEM: "stored CA"}}}
 		require.NoError(t, writeDeployConfigHistory(store, raw, id, "web:"+id))
 	}
 
@@ -47,4 +48,10 @@ func TestRollbackTargetsExcludeRunningAndMissingImages(t *testing.T) {
 	require.Len(t, targets, 1)
 	require.Equal(t, "002", targets[0].DeploymentID)
 	require.Equal(t, "web:002", targets[0].RawDeployConfig.Image.ImageRef())
+
+	// A legacy CLI can read the deployment but silently omit clientAuth.
+	legacy := targets[0].RawDeployConfig.TargetConfig
+	legacy.Domains = []config.Domain{{Canonical: "app.example.com"}}
+	err = RollbackApp(t.Context(), cli, store, legacy, "002", "004", nil)
+	require.ErrorContains(t, err, "client authentication settings differ")
 }

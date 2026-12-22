@@ -32,7 +32,17 @@ func (dc *DeployConfig) Validate() error {
 	return nil
 }
 
+// ValidateLocal permits CA paths until the CLI has selected deployment targets.
+// Commands such as logs and rollback do not need the current local CA files.
+func (tc *TargetConfig) ValidateLocal(format string) error {
+	return tc.validate(format, true)
+}
+
 func (tc *TargetConfig) Validate(format string) error {
+	return tc.validate(format, false)
+}
+
+func (tc *TargetConfig) validate(format string, allowCAFile bool) error {
 	if tc.Name == "" {
 		return errors.New("app 'name' is required")
 	}
@@ -95,7 +105,7 @@ func (tc *TargetConfig) Validate(format string) error {
 
 	if len(tc.Domains) > 0 {
 		for _, domain := range tc.Domains {
-			if err := domain.Validate(); err != nil {
+			if err := domain.validate(allowCAFile); err != nil {
 				return err
 			}
 		}

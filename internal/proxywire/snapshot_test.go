@@ -17,8 +17,10 @@ func testSnapshot() *Snapshot {
 		APIBackend:    &Backend{IP: "127.0.0.1", Port: "9922"},
 		Routes: []Route{
 			{
-				Canonical: "app.example.com",
-				Aliases:   []string{"www.app.example.com"},
+				Canonical:    "app.example.com",
+				ClientCAPEM:  "client CA",
+				TrustedProxy: "cloudflare",
+				Aliases:      []string{"www.app.example.com"},
 				Backends: []Backend{
 					{IP: "10.0.0.2", Port: "8080"},
 					{IP: "10.0.0.3", Port: "8080"},
@@ -180,5 +182,19 @@ func TestReadSnapshotFileCorrupt(t *testing.T) {
 	}
 	if _, err := ReadSnapshotFile(path); err == nil {
 		t.Fatal("expected error for corrupt snapshot file")
+	}
+}
+
+func TestSnapshotHashIncludesClientPolicy(t *testing.T) {
+	s := testSnapshot()
+	original := s.Hash()
+	s.Routes[0].TrustedProxy = ""
+	mtlsOnly := s.Hash()
+	if original == mtlsOnly {
+		t.Fatal("changing the trusted proxy must trigger a reload")
+	}
+	s.Routes[0].ClientCAPEM = "new client CA"
+	if mtlsOnly == s.Hash() {
+		t.Fatal("rotating the CA must trigger a reload")
 	}
 }

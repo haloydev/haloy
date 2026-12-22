@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/haloydev/haloy/internal/helpers"
+	"github.com/haloydev/haloy/internal/origin"
 )
 
 type DeployConfig struct {
@@ -75,12 +77,69 @@ const (
 	NamingStrategyStatic  NamingStrategy = "static"  // app (requires replace strategy)
 )
 
+func (tc *TargetConfig) RequiresClientAuth() bool {
+	for _, domain := range tc.Domains {
+		if domain.ClientAuth != nil || domain.TrustedProxy != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ClientAuth requires a verified client certificate on the domain and all
+// its aliases. Only public CA certificates belong in the deployment config.
+type ClientAuth struct {
+	// CAFile is a CLI input only. The daemon receives the resolved CAPEM.
+	CAFile string `yaml:"ca_file,omitempty" json:"caFile,omitempty" toml:"ca_file,omitempty"`
+	CAPEM  string `yaml:"ca_pem,omitempty" json:"caPem,omitempty" toml:"ca_pem,omitempty"`
+}
+
 type Domain struct {
-	Canonical string   `yaml:"domain" json:"domain" toml:"domain"`
-	Aliases   []string `yaml:"aliases,omitempty" json:"aliases,omitempty" toml:"aliases,omitempty"`
+	Canonical    string      `yaml:"domain" json:"domain" toml:"domain"`
+	Aliases      []string    `yaml:"aliases,omitempty" json:"aliases,omitempty" toml:"aliases,omitempty"`
+	ClientAuth   *ClientAuth `yaml:"client_auth,omitempty" json:"clientAuth,omitempty" toml:"client_auth,omitempty"`
+	TrustedProxy string      `yaml:"trusted_proxy,omitempty" json:"trustedProxy,omitempty" toml:"trusted_proxy,omitempty"`
+}
+
+// DomainDecodeHook checks keys inside domain arrays, which koanf treats as
+// leaves. Silently ignoring a misspelled or null client_auth would publish
+// the domain without requiring client certificates.
+func DomainDecodeHook(format string) mapstructure.DecodeHookFuncType {
+	return func(_ reflect.Type, to reflect.Type, data any) (any, error) {
+		if to != reflect.TypeFor[Domain]() && to != reflect.TypeFor[ClientAuth]() {
+			return data, nil
+		}
+		fields, ok := data.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("expected an object for %s", to.Name())
+		}
+		for key, value := range fields {
+			known := false
+			for field := range to.Fields() {
+				if key == getFieldTagName(field, format) {
+					if value == nil && field.Name != "Aliases" {
+						return nil, fmt.Errorf("%s cannot be null", key)
+					}
+					known = true
+					break
+				}
+			}
+			if !known {
+				return nil, fmt.Errorf("unknown %s field %q", to.Name(), key)
+			}
+		}
+		if to == reflect.TypeFor[ClientAuth]() && len(fields) != 1 {
+			return nil, errors.New("client authentication requires exactly one of ca_file or ca_pem")
+		}
+		return data, nil
+	}
 }
 
 func (d *Domain) Validate() error {
+	return d.validate(false)
+}
+
+func (d *Domain) validate(allowCAFile bool) error {
 	if err := helpers.IsValidDomain(d.Canonical); err != nil {
 		return err
 	}
@@ -89,6 +148,21 @@ func (d *Domain) Validate() error {
 		if err := helpers.IsValidDomain(alias); err != nil {
 			return fmt.Errorf("alias '%s': %w", alias, err)
 		}
+	}
+	if auth := d.ClientAuth; auth != nil {
+		if auth.CAFile != "" {
+			if !allowCAFile {
+				return fmt.Errorf("domain %q: client_auth.ca_file must be resolved by the CLI", d.Canonical)
+			}
+			if strings.TrimSpace(auth.CAFile) == "" || auth.CAPEM != "" {
+				return fmt.Errorf("domain %q: specify exactly one of client_auth.ca_file or client_auth.ca_pem", d.Canonical)
+			}
+		} else if _, err := origin.ParseClientCAs(auth.CAPEM); err != nil {
+			return fmt.Errorf("domain %q client_auth.ca_pem: %w", d.Canonical, err)
+		}
+	}
+	if err := origin.ValidateTrustedProxy(d.TrustedProxy, d.ClientAuth != nil); err != nil {
+		return fmt.Errorf("domain %q: %w", d.Canonical, err)
 	}
 	return nil
 }

@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/haloydev/haloy/internal/apitypes"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/logging"
 )
@@ -162,5 +166,37 @@ func TestApplyServerRegistryAuth_DoesNotApplyToServerBuild(t *testing.T) {
 	}
 	if target.Image.RegistryAuth != nil {
 		t.Fatal("RegistryAuth was set for a server build, want nil")
+	}
+}
+
+func TestClientAuthRequiresRunningProxy(t *testing.T) {
+	ca, err := os.ReadFile("../configloader/testdata/client-ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := config.TargetConfig{
+		Name: "app", Server: "example.com",
+		Domains: []config.Domain{{Canonical: "app.example.com", ClientAuth: &config.ClientAuth{CAPEM: string(ca)}}},
+	}
+	s := newTestAPIServerForDeploy()
+	for _, tt := range []struct {
+		path    string
+		handler http.HandlerFunc
+		body    any
+	}{
+		{"/v1/deploy", s.handleDeploy(), apitypes.DeployRequest{DeploymentID: "new", TargetConfig: target}},
+		{"/v1/rollback", s.handleRollback(), apitypes.RollbackRequest{TargetDeploymentID: "old", NewDeploymentID: "new", NewTargetConfig: target}},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			body, err := json.Marshal(tt.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rr := httptest.NewRecorder()
+			tt.handler.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, tt.path, bytes.NewReader(body)))
+			if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "haloy-proxy") {
+				t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+			}
+		})
 	}
 }

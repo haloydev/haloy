@@ -144,3 +144,36 @@ func TestStarvedAppWarnsOncePerTransition(t *testing.T) {
 		t.Fatalf("want a second warning after recovery, got: %s", logs.String())
 	}
 }
+
+func TestBuildSnapshotPreservesClientAuthAcrossHealthChanges(t *testing.T) {
+	app := func(host string) Deployment {
+		return Deployment{
+			Labels: &config.ContainerLabels{Domains: []config.Domain{{
+				Canonical:    host,
+				Aliases:      []string{"www." + host},
+				ClientAuth:   &config.ClientAuth{CAPEM: "CA for " + host},
+				TrustedProxy: "cloudflare",
+			}}},
+			Instances: []DeploymentInstance{{IP: "10.0.0.1", Port: "8080"}},
+		}
+	}
+	for _, healthy := range []bool{true, false} {
+		snap := buildSnapshot(
+			map[string]Deployment{"active": app("active.example.com")},
+			map[string]Deployment{"failed": app("failed.example.com")},
+			"api.example.com",
+			func(DeploymentInstance) bool { return healthy },
+		)
+		if len(snap.Routes) != 2 {
+			t.Fatalf("routes = %v", snap.Routes)
+		}
+		for _, route := range snap.Routes {
+			if route.ClientCAPEM != "CA for "+route.Canonical || route.TrustedProxy != "cloudflare" || len(route.Aliases) != 1 || route.Aliases[0] != "www."+route.Canonical {
+				t.Fatalf("lost client policy: %+v", route)
+			}
+			if (len(route.Backends) > 0) != (healthy && route.Canonical == "active.example.com") {
+				t.Fatalf("unexpected backends: %+v", route)
+			}
+		}
+	}
+}

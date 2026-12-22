@@ -2,7 +2,10 @@ package proxy
 
 import (
 	"fmt"
+	"strings"
 
+	"github.com/haloydev/haloy/internal/helpers"
+	"github.com/haloydev/haloy/internal/origin"
 	"github.com/haloydev/haloy/internal/proxywire"
 )
 
@@ -24,14 +27,41 @@ func ConfigFromSnapshot(snap *proxywire.Snapshot) (*Config, error) {
 	}
 
 	for _, route := range snap.Routes {
-		if route.Canonical == "" {
+		if err := origin.ValidateTrustedProxy(route.TrustedProxy, route.ClientCAPEM != ""); err != nil {
+			return nil, fmt.Errorf("route %q: %w", route.Canonical, err)
+		}
+		if route.Canonical == "" && route.ClientCAPEM == "" {
 			continue
 		}
 		var backends []Backend
 		for _, b := range route.Backends {
 			backends = append(backends, Backend{IP: b.IP, Port: b.Port})
 		}
-		rb.AddRoute(route.Canonical, route.Aliases, backends)
+		canonical := strings.ToLower(route.Canonical)
+		// Preserve legacy last-wins behavior for public routes, but never
+		// let a duplicate silently replace or change an mTLS policy.
+		if prev := rb.routes[canonical]; prev != nil && (prev.clientCAs != nil || route.ClientCAPEM != "") {
+			return nil, fmt.Errorf("duplicate client-authenticated domain %q", canonical)
+		}
+		rb.AddRoute(canonical, route.Aliases, backends)
+		if route.ClientCAPEM == "" {
+			continue
+		}
+		r := rb.routes[canonical]
+		for _, host := range append([]string{r.Canonical}, r.Aliases...) {
+			if host == rb.apiDomain {
+				return nil, fmt.Errorf("client authentication conflicts with API domain %q", host)
+			}
+			if err := helpers.IsValidDomain(host); err != nil {
+				return nil, fmt.Errorf("invalid client-authenticated domain %q: %w", host, err)
+			}
+		}
+		roots, err := origin.ParseClientCAs(route.ClientCAPEM)
+		if err != nil {
+			return nil, fmt.Errorf("route %q: %w", route.Canonical, err)
+		}
+		r.clientCAs = roots
+		r.cloudflare = route.TrustedProxy == origin.TrustedProxyCloudflare
 	}
 
 	return rb.Build()

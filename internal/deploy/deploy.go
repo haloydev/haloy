@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 
 	"github.com/haloydev/haloy/internal/config"
@@ -15,6 +16,14 @@ import (
 )
 
 func DeployApp(ctx context.Context, cli *client.Client, db *storage.DB, deploymentID string, targetConfig config.TargetConfig, rawDeployConfig config.DeployConfig, logger *slog.Logger) error {
+	// Domains have no secret references, so the saved and resolved lists
+	// must agree. In particular, an older CLI may drop a saved mTLS policy
+	// when it decodes and resubmits a rollback target.
+	if (targetConfig.RequiresClientAuth() || rawDeployConfig.RequiresClientAuth()) &&
+		!reflect.DeepEqual(targetConfig.Domains, rawDeployConfig.Domains) {
+		return errors.New("client authentication settings differ from the rollback configuration; upgrade the Haloy CLI and check the domain settings")
+	}
+
 	imageRef := targetConfig.Image.ImageRef()
 
 	err := docker.EnsureImageUpToDate(ctx, cli, logger, *targetConfig.Image)

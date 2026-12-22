@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/proxywire"
 )
@@ -21,6 +22,23 @@ func buildSnapshot(
 	includeInstance func(DeploymentInstance) bool,
 ) *proxywire.Snapshot {
 	var routes []proxywire.Route
+	addRoutes := func(domains []config.Domain, backends []proxywire.Backend) {
+		for _, domain := range domains {
+			if domain.Canonical == "" {
+				continue
+			}
+			route := proxywire.Route{
+				Canonical:    domain.Canonical,
+				Aliases:      domain.Aliases,
+				Backends:     backends,
+				TrustedProxy: domain.TrustedProxy,
+			}
+			if domain.ClientAuth != nil {
+				route.ClientCAPEM = domain.ClientAuth.CAPEM
+			}
+			routes = append(routes, route)
+		}
+	}
 
 	for _, d := range deployments {
 		var backends []proxywire.Backend
@@ -30,33 +48,14 @@ func buildSnapshot(
 			}
 			backends = append(backends, proxywire.Backend{IP: inst.IP, Port: inst.Port})
 		}
-
-		for _, domain := range d.Labels.Domains {
-			if domain.Canonical == "" {
-				continue
-			}
-			routes = append(routes, proxywire.Route{
-				Canonical: domain.Canonical,
-				Aliases:   domain.Aliases,
-				Backends:  backends,
-			})
-		}
+		addRoutes(d.Labels.Domains, backends)
 	}
 
 	for appName, d := range failedDeployments {
 		if _, exists := deployments[appName]; exists {
 			continue
 		}
-
-		for _, domain := range d.Labels.Domains {
-			if domain.Canonical == "" {
-				continue
-			}
-			routes = append(routes, proxywire.Route{
-				Canonical: domain.Canonical,
-				Aliases:   domain.Aliases,
-			})
-		}
+		addRoutes(d.Labels.Domains, nil)
 	}
 
 	// Deterministic order keeps the snapshot file diff-friendly.

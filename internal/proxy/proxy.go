@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,10 @@ type Route struct {
 	Canonical string
 	Aliases   []string
 	Backends  []Backend
+
+	// Client authentication applies to both the canonical host and aliases.
+	clientCAs  *x509.CertPool
+	cloudflare bool
 
 	// next holds the round-robin backend index for this route.
 	next atomic.Uint32
@@ -123,8 +128,9 @@ type compiledBackend struct {
 
 // compiledRoute pairs a Route with its pre-built backend proxies.
 type compiledRoute struct {
-	route    *Route
-	backends []compiledBackend
+	route     *Route
+	backends  []compiledBackend
+	clientTLS *tls.Config
 }
 
 // compiledConfig mirrors a Config snapshot with pre-built ReverseProxy
@@ -320,7 +326,7 @@ func New(logger *slog.Logger, certLoader CertLoader) *Proxy {
 	return p
 }
 
-func (p *Proxy) newAppBackendProxy(backend Backend) compiledBackend {
+func (p *Proxy) newAppBackendProxy(backend Backend, cloudflare bool) compiledBackend {
 	backendAddr := net.JoinHostPort(backend.IP, backend.Port)
 	targetURL := &url.URL{
 		Scheme: "http",
@@ -333,6 +339,12 @@ func (p *Proxy) newAppBackendProxy(backend Backend) compiledBackend {
 				pr.SetURL(targetURL)
 				pr.SetXForwarded()
 				pr.Out.Header.Del("X-Real-IP")
+				if cloudflare {
+					stripVisitorHeaders(pr.Out.Header)
+					stripVisitorHeaders(pr.Out.Trailer)
+					// The handler has verified and normalized this value.
+					pr.Out.Header.Set("X-Forwarded-For", pr.In.Header.Get("CF-Connecting-IP"))
+				}
 				pr.Out.Host = pr.In.Host
 			},
 			Transport:  p.transport,
@@ -412,12 +424,13 @@ func (p *Proxy) compileConfig(cfg *Config) *compiledConfig {
 	for _, route := range cfg.routes {
 		backends := make([]compiledBackend, len(route.Backends))
 		for i, b := range route.Backends {
-			backends[i] = p.newAppBackendProxy(b)
+			backends[i] = p.newAppBackendProxy(b, route.cloudflare)
 		}
-		byRoute[route] = &compiledRoute{
-			route:    route,
-			backends: backends,
+		cr := &compiledRoute{route: route, backends: backends}
+		if route.clientCAs != nil {
+			cr.clientTLS = p.newTLSConfig(route.clientCAs)
 		}
+		byRoute[route] = cr
 	}
 
 	hosts := make(map[string]*compiledRoute, len(cfg.hosts))
@@ -484,16 +497,10 @@ func (p *Proxy) Start(httpAddr, httpsAddr string) error {
 	}
 
 	// Create HTTPS server with TLS
-	tlsConfig := &tls.Config{
-		GetCertificate: p.certLoader.GetCertificate,
-		NextProtos:     []string{"h2", "http/1.1"},
-		MinVersion:     tls.VersionTLS12,
-	}
-
 	p.httpsServer = &http.Server{
 		Addr:              httpsAddr,
 		Handler:           p.httpsHandler(),
-		TLSConfig:         tlsConfig,
+		TLSConfig:         p.newTLSConfig(nil),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
@@ -667,16 +674,24 @@ func (p *Proxy) httpsHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		startTime := time.Now()
 
-		// Allow ACME challenges through (in case of direct HTTPS requests)
+		host := extractHost(r.Host)
+		cc := p.compiled.Load()
+		cr := cc.hosts[host]
+		if cr != nil && cr.clientTLS != nil {
+			if r.TLS == nil || !strings.EqualFold(r.TLS.ServerName, host) {
+				http.Error(w, "Misdirected Request", http.StatusMisdirectedRequest)
+				return
+			}
+			if !verifyClient(r.TLS, cr.route.clientCAs) || (cr.route.cloudflare && !validateCloudflareRequest(r)) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		}
+
 		if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
 			p.handleACMEChallenge(w, r)
 			return
 		}
-
-		// Get host without port
-		host := extractHost(r.Host)
-
-		cc := p.compiled.Load()
 
 		// Check if this is the API domain - forward to the control plane
 		if cc.apiDomain != "" && host == cc.apiDomain {
@@ -684,8 +699,6 @@ func (p *Proxy) httpsHandler() http.Handler {
 			return
 		}
 
-		// Find matching route
-		cr := cc.hosts[host]
 		if cr == nil {
 			p.serveErrorPage(w, http.StatusNotFound, "Not Found")
 			return
@@ -709,8 +722,13 @@ func (p *Proxy) httpsHandler() http.Handler {
 
 		// Check for WebSocket upgrade
 		if isWebSocketUpgrade(r) {
-			p.handleWebSocket(w, r, route, startTime)
-			return
+			if cr.clientTLS == nil {
+				p.handleWebSocket(w, r, route, startTime)
+				return
+			}
+			// Wait for an actual 101 before switching protocols. A declined
+			// upgrade must not tunnel further HTTP requests past validation.
+			w = &trackedUpgradeWriter{ResponseWriter: w, proxy: p}
 		}
 
 		if len(cr.backends) == 0 {
@@ -750,7 +768,7 @@ func (p *Proxy) putAttemptWriter(pw *proxyAttemptWriter) {
 func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Route, startTime time.Time) {
 	backends := make([]compiledBackend, len(route.Backends))
 	for i, b := range route.Backends {
-		backends[i] = p.newAppBackendProxy(b)
+		backends[i] = p.newAppBackendProxy(b, route.cloudflare)
 	}
 	p.proxyToCompiledBackend(w, r, &compiledRoute{route: route, backends: backends}, startTime)
 }
