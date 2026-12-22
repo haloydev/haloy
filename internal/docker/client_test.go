@@ -71,10 +71,11 @@ func TestNewClientAPIVersion(t *testing.T) {
 }
 
 func TestNewClientConnectionFailure(t *testing.T) {
-	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "missing.sock"))
-	t.Setenv("DOCKER_CERT_PATH", "")
-	t.Setenv("DOCKER_API_VERSION", "")
-	t.Setenv("DOCKER_TLS_VERIFY", "")
+	setDockerHost(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		// Drop the connection without sending a ping response.
+		panic(http.ErrAbortHandler)
+	}))
+
 	_, err := NewClient(t.Context())
 	require.ErrorContains(t, err, "failed to connect to Docker daemon")
 }
