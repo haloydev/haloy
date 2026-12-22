@@ -147,7 +147,8 @@ func Run(debug bool) {
 	// Seed the proxy with an API-domain-only snapshot before the initial
 	// deployment discovery so the control plane stays reachable even if
 	// discovery or certificate renewal fails.
-	if err := proxyClient.Push(ctx, buildSnapshot(nil, nil, apiDomain, nil)); err != nil {
+	initialSnapshot, _ := buildSnapshot(nil, nil, apiDomain, nil)
+	if err := proxyClient.Push(ctx, initialSnapshot); err != nil {
 		logger.Warn("Failed to push initial proxy config", "error", err)
 	}
 

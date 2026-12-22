@@ -39,7 +39,8 @@ const (
 	//   3: precompiled reverse proxies, lock-free certificate cache reads,
 	//      lower-overhead request logging, and larger per-host idle pools.
 	//   4: per-domain client certificates and authenticated visitor addresses.
-	ProxyGeneration = 4
+	//   5: validate WebSocket upgrades on public routes before tunneling.
+	ProxyGeneration = 5
 
 	// LegacyProxyGeneration is assigned to split-proxy builds released before
 	// generation metadata was added.

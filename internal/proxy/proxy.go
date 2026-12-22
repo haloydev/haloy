@@ -337,18 +337,22 @@ func (p *Proxy) newAppBackendProxy(backend Backend, cloudflare bool) compiledBac
 		proxy: &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(targetURL)
-				pr.SetXForwarded()
-				pr.Out.Header.Del("X-Real-IP")
 				if cloudflare {
 					stripVisitorHeaders(pr.Out.Header)
 					stripVisitorHeaders(pr.Out.Trailer)
+				} else {
+					pr.Out.Header.Del("X-Real-IP")
+				}
+				pr.SetXForwarded()
+				if cloudflare {
 					// The handler has verified and normalized this value.
 					pr.Out.Header.Set("X-Forwarded-For", pr.In.Header.Get("CF-Connecting-IP"))
 				}
 				pr.Out.Host = pr.In.Host
 			},
-			Transport:  p.transport,
-			BufferPool: p.bufferPool,
+			ModifyResponse: closeWebSocketOnDisconnect,
+			Transport:      p.transport,
+			BufferPool:     p.bufferPool,
 			// Backends may flush headers before producing even a fixed-length body.
 			FlushInterval: -1,
 			ErrorHandler: func(w http.ResponseWriter, outReq *http.Request, err error) {
@@ -679,10 +683,18 @@ func (p *Proxy) httpsHandler() http.Handler {
 		cr := cc.hosts[host]
 		if cr != nil && cr.clientTLS != nil {
 			if r.TLS == nil || !strings.EqualFold(r.TLS.ServerName, host) {
+				p.logRequest(r, http.StatusMisdirectedRequest, time.Since(startTime))
 				http.Error(w, "Misdirected Request", http.StatusMisdirectedRequest)
 				return
 			}
-			if !verifyClient(r.TLS, cr.route.clientCAs) || (cr.route.cloudflare && !validateCloudflareRequest(r)) {
+			verified := verifyClient(r.TLS, cr.route.clientCAs)
+			if !verified {
+				// The connection may predate this CA policy. Force a fresh
+				// handshake on retry (Go sends GOAWAY for HTTP/2).
+				w.Header().Set("Connection", "close")
+			}
+			if !verified || (cr.route.cloudflare && !validateCloudflareRequest(r)) {
+				p.logRequest(r, http.StatusForbidden, time.Since(startTime))
 				http.Error(w, "Forbidden", http.StatusForbidden)
 				return
 			}
@@ -720,14 +732,8 @@ func (p *Proxy) httpsHandler() http.Handler {
 			return
 		}
 
-		// Check for WebSocket upgrade
+		// Let ReverseProxy validate the 101 before tunneling on any route.
 		if isWebSocketUpgrade(r) {
-			if cr.clientTLS == nil {
-				p.handleWebSocket(w, r, route, startTime)
-				return
-			}
-			// Wait for an actual 101 before switching protocols. A declined
-			// upgrade must not tunnel further HTTP requests past validation.
 			w = &trackedUpgradeWriter{ResponseWriter: w, proxy: p}
 		}
 

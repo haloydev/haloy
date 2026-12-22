@@ -195,20 +195,26 @@ func saveImageTar(ctx context.Context, imageRef, tarPath string) error {
 }
 
 // getServerCapabilities returns the server capability set. It falls back to no capabilities on error.
-func getServerCapabilities(ctx context.Context, api *apiclient.APIClient) map[string]struct{} {
+func getServerCapabilities(ctx context.Context, api *apiclient.APIClient) serverCapabilities {
 	version, err := api.GetJSON[apitypes.VersionResponse](ctx, "version")
 	if err != nil {
 		return nil
 	}
 
-	capabilities := make(map[string]struct{}, len(version.Capabilities))
+	return capabilitySet(version)
+}
+
+type serverCapabilities map[string]struct{}
+
+func capabilitySet(version apitypes.VersionResponse) serverCapabilities {
+	capabilities := make(serverCapabilities, len(version.Capabilities))
 	for _, capability := range version.Capabilities {
 		capabilities[capability] = struct{}{}
 	}
 	return capabilities
 }
 
-func hasCapability(capabilities map[string]struct{}, capability string) bool {
+func hasCapability(capabilities serverCapabilities, capability string) bool {
 	_, ok := capabilities[capability]
 	return ok
 }

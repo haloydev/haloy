@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
@@ -158,7 +159,7 @@ func TestBuildSnapshotPreservesClientAuthAcrossHealthChanges(t *testing.T) {
 		}
 	}
 	for _, healthy := range []bool{true, false} {
-		snap := buildSnapshot(
+		snap, _ := buildSnapshot(
 			map[string]Deployment{"active": app("active.example.com")},
 			map[string]Deployment{"failed": app("failed.example.com")},
 			"api.example.com",
@@ -175,5 +176,91 @@ func TestBuildSnapshotPreservesClientAuthAcrossHealthChanges(t *testing.T) {
 				t.Fatalf("unexpected backends: %+v", route)
 			}
 		}
+	}
+}
+
+func TestProtectedHostConflicts(t *testing.T) {
+	pem, err := os.ReadFile("../configloader/testdata/client-ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := &config.ClientAuth{CAPEM: string(pem)}
+	const api = "api.example.com"
+	const host = "shared.example.com"
+	for _, tc := range []struct {
+		name      string
+		protected config.Domain
+		other     config.Domain
+		conflict  string
+	}{
+		{"public and protected", config.Domain{Canonical: host}, config.Domain{Canonical: "SHARED.example.com"}, host},
+		{"both protected", config.Domain{Canonical: host}, config.Domain{Canonical: host, ClientAuth: auth}, host},
+		{"protected alias", config.Domain{Canonical: "one.example.com", Aliases: []string{host}}, config.Domain{Canonical: host}, host},
+		{"public alias", config.Domain{Canonical: host}, config.Domain{Canonical: "two.example.com", Aliases: []string{host}}, host},
+		{"shared alias", config.Domain{Canonical: "one.example.com", Aliases: []string{host}}, config.Domain{Canonical: "two.example.com", Aliases: []string{"SHARED.example.com"}}, host},
+		{"API canonical", config.Domain{Canonical: "API.example.com"}, config.Domain{}, api},
+		{"API alias", config.Domain{Canonical: "one.example.com", Aliases: []string{api}}, config.Domain{}, api},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dm := NewDeploymentManager(nil, nil)
+			a := healthyContainerFor("alpha", "002", "new")
+			tc.protected.ClientAuth = auth
+			a.Labels.Domains = append(a.Labels.Domains, tc.protected)
+			healthy := []HealthyContainer{a, healthyContainerFor("unrelated", "001", "other")}
+			if tc.other.Canonical != "" {
+				b := healthyContainerFor("beta", "001", "second")
+				b.Labels.Domains = append(b.Labels.Domains, tc.other)
+				healthy = append(healthy, b)
+			}
+			dm.UpdateDeployments(healthy)
+			server := proxy.New(discardLogger(), noopCertLoader{})
+			var logs bytes.Buffer
+			p := routePublisher{
+				dm: dm, pusher: newInProcessPusher(server), apiDomain: api,
+				logger: slog.New(slog.NewTextHandler(&logs, nil)),
+			}
+			if err := p.publish(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			cfg := server.GetConfig()
+			if cfg.APIDomain() != api || cfg.FindRoute(tc.conflict) != nil {
+				t.Fatalf("API domain lost or conflicting route published: %s", tc.conflict)
+			}
+			for _, domain := range []config.Domain{tc.protected, tc.other} {
+				if cfg.FindRoute(domain.Canonical) != nil {
+					t.Errorf("published conflicting route %q", domain.Canonical)
+				}
+			}
+			if !strings.Contains(logs.String(), tc.conflict) {
+				t.Errorf("missing conflict warning: %s", logs.String())
+			}
+			for _, c := range healthy {
+				app := c.Labels.AppName
+				if cfg.FindRoute(app+".example.com") == nil {
+					t.Errorf("lost uncontested route for %s", app)
+				}
+				if _, accepted := p.accepted[app]; accepted != (app == "unrelated") {
+					t.Errorf("unexpected retirement eligibility for %s: %v", app, accepted)
+				}
+				if app != "unrelated" && !strings.Contains(logs.String(), app) {
+					t.Errorf("missing affected app %s: %s", app, logs.String())
+				}
+			}
+		})
+	}
+}
+
+func TestFailedProtectedDeploymentStillClaimsHost(t *testing.T) {
+	const host = "shared.example.com"
+	deployment := func(auth *config.ClientAuth) Deployment {
+		return Deployment{Labels: &config.ContainerLabels{Domains: []config.Domain{{Canonical: host, ClientAuth: auth}}}}
+	}
+	snap, conflicts := buildSnapshot(
+		map[string]Deployment{"public": deployment(nil)},
+		map[string]Deployment{"failed": deployment(&config.ClientAuth{CAPEM: "CA"})},
+		"", nil,
+	)
+	if len(snap.Routes) != 0 || len(conflicts[host]) != 2 {
+		t.Fatalf("unexpected routes %v or conflicts %v", snap.Routes, conflicts)
 	}
 }

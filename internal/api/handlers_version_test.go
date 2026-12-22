@@ -91,7 +91,7 @@ func TestClientAuthCapabilityRequiresCompatibleProxy(t *testing.T) {
 	}{
 		{"unavailable", nil, false},
 		{"old schema", &proxywire.Status{Generation: proxywire.ProxyGeneration, SchemaVersion: 1}, false},
-		{"old generation", &proxywire.Status{Generation: 3, SchemaVersion: proxywire.SchemaVersion}, false},
+		{"old generation", &proxywire.Status{Generation: proxywire.ProxyGeneration - 1, SchemaVersion: proxywire.SchemaVersion}, false},
 		{"current", &proxywire.Status{Generation: proxywire.ProxyGeneration, SchemaVersion: proxywire.SchemaVersion}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -58,7 +58,7 @@ func validateCloudflareRequest(r *http.Request) bool {
 }
 
 // Also remove underscore variants, which some backends normalize to the
-// same name. Set the one authoritative X-Forwarded-For after this step.
+// same name. Rebuild authoritative forwarding headers after this step.
 func stripVisitorHeaders(h http.Header) {
 	for key := range h {
 		name := http.CanonicalHeaderKey(strings.ReplaceAll(key, "_", "-"))
@@ -66,7 +66,8 @@ func stripVisitorHeaders(h http.Header) {
 		case "Forwarded", "Cf-Connecting-Ip", "Cf-Connecting-Ipv6", "Cf-Pseudo-Ipv4",
 			"True-Client-Ip", "Client-Ip", "X-Client-Ip", "X-Cluster-Client-Ip",
 			"X-Original-Forwarded-For", "Fastly-Client-Ip", "X-Forwarded-For",
-			"X-Forwarded-Ip", "X-Real-Ip", "X-Envoy-External-Address":
+			"X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Ip",
+			"X-Real-Ip", "X-Envoy-External-Address":
 			delete(h, key)
 		}
 	}

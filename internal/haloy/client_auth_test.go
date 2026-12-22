@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/haloydev/haloy/internal/apitypes"
@@ -79,4 +80,60 @@ targets:
 	cmd.SetArgs([]string{deploy.DeploymentID, "--targets", "app", "--no-logs"})
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	require.Equal(t, want, rollback.NewTargetConfig.Domains)
+}
+
+func TestDeployClientAuthPreflightBeforeSideEffects(t *testing.T) {
+	ca, err := os.ReadFile("../configloader/testdata/client-ca.pem")
+	require.NoError(t, err)
+	for _, build := range []bool{true, false} {
+		t.Run(fmt.Sprintf("build=%t", build), func(t *testing.T) {
+			var versions atomic.Int32
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {})
+			mux.HandleFunc("GET /v1/version", func(w http.ResponseWriter, r *http.Request) {
+				versions.Add(1)
+				json.NewEncoder(w).Encode(apitypes.VersionResponse{})
+			})
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("unexpected preflight request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			dir := t.TempDir()
+			path := filepath.Join(dir, "haloy.yaml")
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "app.pem"), ca, 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o600))
+			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("HALOY_TEST_MARKER", filepath.Join(dir, "ran"))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho docker >> \"$HALOY_TEST_MARKER\"\n"), 0o700))
+			contents := fmt.Sprintf(`server: %s
+api_token:
+  value: test
+image:
+  repository: app
+  build: %t
+global_pre_deploy:
+  - echo global >> "$HALOY_TEST_MARKER"
+targets:
+  public:
+    domains:
+      - domain: public.example.com
+  private:
+    domains:
+      - domain: private.example.com
+        client_auth:
+          ca_file: ./app.pem
+    pre_deploy:
+      - echo target >> "$HALOY_TEST_MARKER"
+`, srv.URL, build)
+			require.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+			cmd := DeployAppCmd(&path, &appCmdFlags{})
+			cmd.SetArgs([]string{"--all", "--no-logs"})
+			require.ErrorContains(t, cmd.ExecuteContext(t.Context()), "cannot confirm domain client authentication")
+			require.Equal(t, int32(1), versions.Load())
+			require.NoFileExists(t, filepath.Join(dir, "ran"))
+		})
+	}
 }

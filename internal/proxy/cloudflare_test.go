@@ -44,7 +44,8 @@ func TestCloudflareForwarding(t *testing.T) {
 	spoofed := []string{
 		"Forwarded", "X-Real-IP", "True-Client-IP", "CF-Connecting-IPv6", "CF-Pseudo-IPv4",
 		"Client-IP", "X-Client-IP", "X-Cluster-Client-IP", "Fastly-Client-IP", "X-Original-Forwarded-For",
-		"X_FORWARDED_FOR", "X_Real-IP", "CF_Connecting_IP", "X-Envoy-External-Address",
+		"X_FORWARDED_FOR", "X_Forwarded_Host", "X_Forwarded_Proto", "X-Forwarded_Proto",
+		"X_Real-IP", "CF_Connecting_IP", "X-Envoy-External-Address",
 	}
 	h := http.Header{}
 	h.Set("CF-Connecting-IP", "2001:0db8::A")
@@ -79,7 +80,9 @@ func TestCloudflareForwarding(t *testing.T) {
 	}, "[2606:4700::1]:1234")
 	update(ca, "cloudflare")
 	tr := originTransport(t, host, client)
-	originRequest(t, server, tr, host, nil, 403)
+	if resp := originRequest(t, server, tr, host, nil, 403); resp.Close {
+		t.Fatal("missing visitor header should not close a verified connection")
+	}
 	originRequest(t, server, tr, host, h, 200)
 	h.Set("Connection", "Upgrade")
 	h.Set("Upgrade", "websocket")

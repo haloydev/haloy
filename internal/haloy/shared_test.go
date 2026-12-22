@@ -44,7 +44,7 @@ func TestCheckServerAuth_ValidAuth(t *testing.T) {
 	defer srv.Close()
 
 	target := targetWithServer(srv.URL)
-	err := checkServerAuth(context.Background(), target.Server, &target)
+	_, err := checkServerAuth(context.Background(), target.Server, &target)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestCheckServerAuth_InvalidAuth(t *testing.T) {
 	defer srv.Close()
 
 	target := targetWithServer(srv.URL)
-	err := checkServerAuth(context.Background(), target.Server, &target)
+	_, err := checkServerAuth(context.Background(), target.Server, &target)
 	if err == nil {
 		t.Fatal("expected error for unauthorized, got nil")
 	}
@@ -66,7 +66,7 @@ func TestCheckServerAuth_InvalidAuth(t *testing.T) {
 
 func TestCheckServerAuth_ServerUnreachable(t *testing.T) {
 	target := targetWithServer("http://127.0.0.1:1")
-	err := checkServerAuth(context.Background(), target.Server, &target)
+	_, err := checkServerAuth(context.Background(), target.Server, &target)
 	if err == nil {
 		t.Fatal("expected error for unreachable server, got nil")
 	}
@@ -82,7 +82,7 @@ func TestCheckServerAuth_MissingToken(t *testing.T) {
 	target := config.TargetConfig{
 		Server: srv.URL,
 	}
-	err := checkServerAuth(context.Background(), target.Server, &target)
+	_, err := checkServerAuth(context.Background(), target.Server, &target)
 	if err == nil {
 		t.Fatal("expected error for missing token, got nil")
 	}
@@ -109,7 +109,7 @@ func TestCheckServersAuth_DeduplicatesSameServer(t *testing.T) {
 		"target2": targetWithServer(srv.URL),
 	}
 
-	err := checkServersAuth(context.Background(), targets)
+	_, err := checkServersAuth(context.Background(), targets)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestCheckServersAuth_MultipleServersOneFailsReturnsError(t *testing.T) {
 		"bad":  targetWithServer(badSrv.URL),
 	}
 
-	err := checkServersAuth(context.Background(), targets)
+	_, err := checkServersAuth(context.Background(), targets)
 	if err == nil {
 		t.Fatal("expected error when one server fails auth, got nil")
 	}

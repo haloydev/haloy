@@ -93,8 +93,16 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 				warnPublicPorts(rawTargets[targetName], rawDeployConfig.Format)
 			}
 
-			if err := checkServersAuth(ctx, resolvedTargets); err != nil {
+			capabilities, err := checkServersAuth(ctx, resolvedTargets)
+			if err != nil {
 				return err
+			}
+			for name, target := range resolvedTargets {
+				if target.RequiresClientAuth() {
+					if err := requireClientAuthSupport(target.Server, capabilities[name]); err != nil {
+						return err
+					}
+				}
 			}
 
 			builds, pushes, uploads, localBuilds := ResolveImageBuilds(resolvedTargets)
@@ -239,8 +247,15 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 // Older daemons may ignore unknown domain fields. Never send a protected
 // deployment to a server that has not confirmed support.
 func checkClientAuthSupport(ctx context.Context, api *apiclient.APIClient, target *config.TargetConfig) error {
-	if target.RequiresClientAuth() && !hasCapability(getServerCapabilities(ctx, api), constants.CapabilityClientAuth) {
-		return fmt.Errorf("server %s: cannot confirm domain client authentication support; check haloyd and haloy-proxy versions and health", target.Server)
+	if !target.RequiresClientAuth() {
+		return nil
+	}
+	return requireClientAuthSupport(target.Server, getServerCapabilities(ctx, api))
+}
+
+func requireClientAuthSupport(server string, capabilities serverCapabilities) error {
+	if !hasCapability(capabilities, constants.CapabilityClientAuth) {
+		return fmt.Errorf("server %s: cannot confirm domain client authentication support; check haloyd and haloy-proxy versions and health", server)
 	}
 	return nil
 }

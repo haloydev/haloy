@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/haloydev/haloy/internal/helpers"
 )
@@ -103,11 +104,17 @@ func (tc *TargetConfig) validate(format string, allowCAFile bool) error {
 		return fmt.Errorf("%s 'rolling' requires at least one domain: a target without domains has no stable address for a zero-downtime cutover. Set %s 'replace' on this target, or remove the global 'rolling' setting", field, field)
 	}
 
-	if len(tc.Domains) > 0 {
-		for _, domain := range tc.Domains {
-			if err := domain.validate(allowCAFile); err != nil {
-				return err
+	hosts := make(map[string]bool)
+	for _, domain := range tc.Domains {
+		if err := domain.validate(allowCAFile); err != nil {
+			return err
+		}
+		for _, name := range append([]string{domain.Canonical}, domain.Aliases...) {
+			host := strings.ToLower(name)
+			if hosts[host] {
+				return fmt.Errorf("duplicate domain %q in target %q", host, tc.Name)
 			}
+			hosts[host] = true
 		}
 	}
 

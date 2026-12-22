@@ -14,6 +14,7 @@ import (
 	"runtime/pprof"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -114,6 +115,24 @@ func TestIsWebSocketUpgrade(t *testing.T) {
 
 const upgradeResponse = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
 
+func webSocketProxy(t *testing.T, backend net.Addr) *Proxy {
+	t.Helper()
+	host, port, err := net.SplitHostPort(backend.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rb := NewRouteBuilder()
+	rb.AddRoute("example.com", nil, []Backend{{IP: host, Port: port}})
+	cfg, err := rb.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newTestProxy()
+	p.UpdateConfig(cfg)
+	t.Cleanup(p.transport.CloseIdleConnections)
+	return p
+}
+
 type webSocketTunnel struct {
 	proxy   *Proxy
 	client  net.Conn
@@ -131,20 +150,12 @@ func newWebSocketTunnel(t *testing.T, useTLS bool) webSocketTunnel {
 	}
 	defer listener.Close()
 
-	backendHost, backendPort, err := net.SplitHostPort(listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := newTestProxy()
-	route := &Route{
-		Canonical: "example.com",
-		Backends:  []Backend{{IP: backendHost, Port: backendPort}},
-	}
-
+	p := webSocketProxy(t, listener.Addr())
+	proxyHandler := p.httpsHandler()
 	done := make(chan struct{})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer close(done)
-		p.handleWebSocket(w, r, route, time.Now())
+		proxyHandler.ServeHTTP(w, r)
 	})
 	newServer := httptest.NewServer
 	if useTLS {
@@ -199,12 +210,79 @@ func newWebSocketTunnel(t *testing.T, useTLS bool) webSocketTunnel {
 
 func (tunnel webSocketTunnel) readHandshake(t *testing.T) {
 	t.Helper()
-	buf := make([]byte, len(upgradeResponse))
-	if _, err := io.ReadFull(tunnel.client, buf); err != nil {
-		t.Fatalf("reading handshake: %v", err)
+	assertWebSocketHandshake(t, tunnel.client)
+}
+
+func assertWebSocketHandshake(t *testing.T, conn net.Conn) {
+	t.Helper()
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if string(buf) != upgradeResponse {
-		t.Fatalf("unexpected handshake: %q", buf)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSwitchingProtocols || resp.Header.Get("Upgrade") != "websocket" || resp.Header.Get("Connection") != "Upgrade" {
+		t.Fatalf("unexpected handshake: %s %v", resp.Status, resp.Header)
+	}
+}
+
+// A declined upgrade must leave the next request on the same connection
+// subject to host routing and the protected domain's TLS policy.
+func TestDeclinedPublicWebSocketUpgrade(t *testing.T) {
+	ca, _ := testClientIdentity(t)
+	const public = "public.example.com"
+	var calls atomic.Int32
+	server, update := testOriginProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Host != public || !isWebSocketUpgrade(r) {
+			t.Errorf("unexpected backend request for %q", r.Host)
+		}
+		w.WriteHeader(http.StatusOK)
+	}, "")
+	update(ca, "")
+
+	conn, err := tls.Dial("tcp", server.Listener.Addr().String(), originTransport(t, public).TLSClientConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	for _, tc := range []struct {
+		host string
+		want int
+	}{
+		{public, http.StatusOK},
+		{"app.example.com", http.StatusMisdirectedRequest},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = tc.host
+		if tc.host == public {
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Connection", "Upgrade")
+		}
+		if err := req.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(reader, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != tc.want {
+			t.Fatalf("%s: got %d, want %d", tc.host, resp.StatusCode, tc.want)
+		}
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("backend received %d requests, want 1", got)
 	}
 }
 

@@ -32,40 +32,45 @@ func warnPublicPorts(targetConfig config.TargetConfig, format string) {
 	}
 }
 
-func checkServerAuth(ctx context.Context, server string, targetConfig *config.TargetConfig) error {
+func checkServerAuth(ctx context.Context, server string, targetConfig *config.TargetConfig) (serverCapabilities, error) {
 	token, err := getToken(targetConfig, server)
 	if err != nil {
-		return fmt.Errorf("server %s: %w", server, err)
+		return nil, fmt.Errorf("server %s: %w", server, err)
 	}
 
 	api, err := apiclient.New(server, token)
 	if err != nil {
-		return fmt.Errorf("server %s: unable to create API client: %w", server, err)
+		return nil, fmt.Errorf("server %s: unable to create API client: %w", server, err)
 	}
 
-	if _, err := api.GetJSON[apitypes.VersionResponse](ctx, "version"); err != nil {
-		return fmt.Errorf("server %s: authentication check failed: %w", server, err)
+	version, err := api.GetJSON[apitypes.VersionResponse](ctx, "version")
+	if err != nil {
+		return nil, fmt.Errorf("server %s: authentication check failed: %w", server, err)
 	}
-
-	return nil
+	return capabilitySet(version), nil
 }
 
-func checkServersAuth(ctx context.Context, targets map[string]config.TargetConfig) error {
-	checked := make(map[string]bool)
-	for _, target := range targets {
+// Authenticate once per server, but expose the result for every selected
+// target so deployment checks don't depend on map iteration order.
+func checkServersAuth(ctx context.Context, targets map[string]config.TargetConfig) (map[string]serverCapabilities, error) {
+	byServer := make(map[string]serverCapabilities)
+	byTarget := make(map[string]serverCapabilities)
+	for name, target := range targets {
 		normalized, err := helpers.NormalizeServerURL(target.Server)
 		if err != nil {
-			return fmt.Errorf("invalid server URL %q: %w", target.Server, err)
+			return nil, fmt.Errorf("invalid server URL %q: %w", target.Server, err)
 		}
-		if checked[normalized] {
-			continue
+		caps, ok := byServer[normalized]
+		if !ok {
+			caps, err = checkServerAuth(ctx, target.Server, &target)
+			if err != nil {
+				return nil, err
+			}
+			byServer[normalized] = caps
 		}
-		checked[normalized] = true
-		if err := checkServerAuth(ctx, target.Server, &target); err != nil {
-			return err
-		}
+		byTarget[name] = caps
 	}
-	return nil
+	return byTarget, nil
 }
 
 func getToken(targetConfig *config.TargetConfig, url string) (string, error) {

@@ -987,3 +987,21 @@ func TestDeployConfig_Validate(t *testing.T) {
 		})
 	}
 }
+
+func TestTargetConfigRejectsRepeatedHosts(t *testing.T) {
+	for name, domains := range map[string][]Domain{
+		"canonical":    {{Canonical: "app.example.com"}, {Canonical: "APP.example.com"}},
+		"own alias":    {{Canonical: "app.example.com", Aliases: []string{"APP.example.com"}}},
+		"other alias":  {{Canonical: "other.example.com", Aliases: []string{"app.example.com"}}, {Canonical: "APP.example.com"}},
+		"shared alias": {{Canonical: "one.example.com", Aliases: []string{"app.example.com"}}, {Canonical: "two.example.com", Aliases: []string{"APP.example.com"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := TargetConfig{Name: "app", Server: "example.com", Domains: domains}
+			for _, validate := range []func(string) error{target.ValidateLocal, target.Validate} {
+				if err := validate("yaml"); err == nil || !strings.Contains(err.Error(), "duplicate domain") {
+					t.Errorf("expected duplicate domain error, got %v", err)
+				}
+			}
+		})
+	}
+}

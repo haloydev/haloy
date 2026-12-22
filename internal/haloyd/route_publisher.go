@@ -51,7 +51,14 @@ func (p *routePublisher) publish(ctx context.Context) error {
 func (p *routePublisher) publishLocked(ctx context.Context) error {
 	active, failed := p.dm.Snapshot()
 	included := func(i DeploymentInstance) bool { return !p.unhealthy[i.ContainerID] }
-	snap := buildSnapshot(active, failed, p.apiDomain, included)
+	snap, conflicts := buildSnapshot(active, failed, p.apiDomain, included)
+	blocked := make(map[string]bool)
+	for host, apps := range conflicts {
+		p.log().Warn("Excluded routes with conflicting client authentication", "host", host, "apps", apps, "api_domain", strings.EqualFold(host, p.apiDomain))
+		for _, app := range apps {
+			blocked[app] = true
+		}
+	}
 	if err := p.pusher.Push(ctx, snap); err != nil {
 		p.accepted = nil
 		return err
@@ -78,6 +85,11 @@ func (p *routePublisher) publishLocked(ctx context.Context) error {
 		}
 		if p.starved[app] {
 			p.log().Info("App has healthy backends again", "app", app, "healthy_instances", len(instances))
+		}
+		// An unrelated route may still be serving this app. Don't retire
+		// its old containers while any protected host is in conflict.
+		if blocked[app] {
+			continue
 		}
 		for _, domain := range d.Labels.Domains {
 			host := strings.ToLower(domain.Canonical)

@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -13,6 +15,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,7 +148,12 @@ func originTransport(t *testing.T, sni string, certs ...tls.Certificate) *http.T
 // A zero status expects a TLS failure before an HTTP response.
 func originRequest(t *testing.T, server *httptest.Server, tr *http.Transport, host string, headers http.Header, want int) *http.Response {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
+	return originRequestWithContext(t.Context(), t, server, tr, host, headers, want)
+}
+
+func originRequestWithContext(ctx context.Context, t *testing.T, server *httptest.Server, tr *http.Transport, host string, headers http.Header, want int) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,9 +204,23 @@ func TestClientAuthTLS(t *testing.T) {
 		}
 	}
 
+	// Use the same transport after the 403. A new transport or manually
+	// closing idle connections would mask a stale pooled connection.
+	expectFreshConnection := func(tr *http.Transport) {
+		t.Helper()
+		var fresh atomic.Bool
+		ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { fresh.Store(!info.Reused) },
+		})
+		resp := originRequestWithContext(ctx, t, server, tr, host, nil, http.StatusOK)
+		if !fresh.Load() || resp.TLS.DidResume {
+			t.Fatalf("%s: expected a fresh handshake after 403", resp.Proto)
+		}
+	}
 	for _, h2 := range []bool{false, true} {
 		update("", "")
-		tr := originTransport(t, host)
+		// A public handshake won't ask for this certificate.
+		tr := originTransport(t, host, client)
 		tr.ForceAttemptHTTP2 = h2
 		originRequest(t, server, tr, host, nil, 200)
 		tr.CloseIdleConnections()
@@ -204,10 +229,17 @@ func TestClientAuthTLS(t *testing.T) {
 		}
 		update(ca, "")
 		originRequest(t, server, tr, host, nil, 403)
-		tr.CloseIdleConnections()
-		originRequest(t, server, tr, host, nil, 0)
+		expectFreshConnection(tr)
+		anonymous := originTransport(t, host)
+		anonymous.ForceAttemptHTTP2 = h2
+		originRequest(t, server, anonymous, host, nil, 0)
 
-		auth := originTransport(t, host, client)
+		auth := originTransport(t, host)
+		var current atomic.Pointer[tls.Certificate]
+		current.Store(&client)
+		auth.TLSClientConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return current.Load(), nil
+		}
 		auth.ForceAttemptHTTP2 = h2
 		headers := http.Header{}
 		headers.Set("CF-Connecting-IP", "192.0.2.4")
@@ -218,8 +250,36 @@ func TestClientAuthTLS(t *testing.T) {
 		originRequest(t, server, auth, alias, nil, 421)
 		update(otherCA, "")
 		originRequest(t, server, auth, host, nil, 403)
-		auth.CloseIdleConnections()
-		originRequest(t, server, auth, host, nil, 0)
-		originRequest(t, server, originTransport(t, host, other), host, nil, 200)
+		current.Store(&other)
+		expectFreshConnection(auth)
+		// The certificate used before rotation must fail a new handshake.
+		removed := originTransport(t, host, client)
+		removed.ForceAttemptHTTP2 = h2
+		originRequest(t, server, removed, host, nil, 0)
+	}
+}
+
+func TestClientAuthRejectionLogs(t *testing.T) {
+	ca, _ := testClientIdentity(t)
+	const host = "app.example.com"
+	cfg, err := ConfigFromSnapshot(&proxywire.Snapshot{Routes: []proxywire.Route{{Canonical: host, ClientCAPEM: ca}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	p := New(slog.New(slog.NewTextHandler(&logs, nil)), nil)
+	p.UpdateConfig(cfg)
+	for sni, want := range map[string]int{"other.example.com": 421, host: 403} {
+		logs.Reset()
+		req := httptest.NewRequest(http.MethodGet, "https://"+host+"/", nil)
+		req.TLS.ServerName = sni
+		w := httptest.NewRecorder()
+		p.httpsHandler().ServeHTTP(w, req)
+		if w.Code != want || !strings.Contains(logs.String(), "status="+strconv.Itoa(want)) {
+			t.Errorf("expected %d rejection and access log, got %d and %s", want, w.Code, logs.String())
+		}
+		if (w.Header().Get("Connection") == "close") != (want == http.StatusForbidden) {
+			t.Errorf("unexpected connection policy for %d: %v", want, w.Header())
+		}
 	}
 }

@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"crypto/tls"
 	"io"
 	"log/slog"
 	"net"
@@ -74,49 +73,7 @@ func TestProxyToBackend_ForwardedHeaders(t *testing.T) {
 	}
 }
 
-func TestSetForwardedHeaders(t *testing.T) {
-	tests := []struct {
-		name      string
-		tls       *tls.ConnectionState
-		wantProto string
-	}{
-		{name: "https request", tls: &tls.ConnectionState{}, wantProto: "https"},
-		{name: "http request", tls: nil, wantProto: "http"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, "http://example.com/", nil)
-			r.TLS = tt.tls
-			r.RemoteAddr = "203.0.113.7:54321"
-			r.Header.Set("X-Forwarded-For", "1.2.3.4")
-			r.Header.Set("X-Forwarded-Host", "spoofed.example.com")
-			r.Header.Set("X-Forwarded-Proto", "spoofed")
-			r.Header.Set("X-Real-IP", "5.6.7.8")
-			r.Header.Set("Forwarded", "for=1.2.3.4")
-
-			setForwardedHeaders(r)
-
-			if got := r.Header.Get("X-Forwarded-For"); got != "203.0.113.7" {
-				t.Errorf("X-Forwarded-For = %q, want %q", got, "203.0.113.7")
-			}
-			if got := r.Header.Get("X-Forwarded-Host"); got != "example.com" {
-				t.Errorf("X-Forwarded-Host = %q, want %q", got, "example.com")
-			}
-			if got := r.Header.Get("X-Forwarded-Proto"); got != tt.wantProto {
-				t.Errorf("X-Forwarded-Proto = %q, want %q", got, tt.wantProto)
-			}
-			if got := r.Header.Get("X-Real-IP"); got != "" {
-				t.Errorf("X-Real-IP = %q, want it stripped", got)
-			}
-			if got := r.Header.Get("Forwarded"); got != "" {
-				t.Errorf("Forwarded = %q, want it stripped", got)
-			}
-		})
-	}
-}
-
-func TestHandleWebSocket_ForwardedHeaders(t *testing.T) {
+func TestWebSocketForwardedHeaders(t *testing.T) {
 	backendListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -135,23 +92,11 @@ func TestHandleWebSocket_ForwardedHeaders(t *testing.T) {
 			return
 		}
 		received <- req.Header.Clone()
-		conn.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"))
+		io.WriteString(conn, upgradeResponse)
 	}()
 
-	backendHost, backendPort, err := net.SplitHostPort(backendListener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	p := newTestProxy()
-	route := &Route{
-		Canonical: "example.com",
-		Backends:  []Backend{{IP: backendHost, Port: backendPort}},
-	}
-
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p.handleWebSocket(w, r, route, time.Now())
-	}))
+	p := webSocketProxy(t, backendListener.Addr())
+	front := httptest.NewServer(p.httpsHandler())
 	defer front.Close()
 
 	frontURL, err := url.Parse(front.URL)
@@ -164,6 +109,9 @@ func TestHandleWebSocket_ForwardedHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer clientConn.Close()
+	if err := clientConn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
 	handshake := "GET / HTTP/1.1\r\n" +
 		"Host: example.com\r\n" +
@@ -179,6 +127,7 @@ func TestHandleWebSocket_ForwardedHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	assertWebSocketHandshake(t, clientConn)
 	var headers http.Header
 	select {
 	case headers = <-received:

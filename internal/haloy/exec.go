@@ -74,7 +74,7 @@ Examples:
 				return err
 			}
 
-			if err := checkServersAuth(ctx, targets); err != nil {
+			if _, err := checkServersAuth(ctx, targets); err != nil {
 				return err
 			}
 
