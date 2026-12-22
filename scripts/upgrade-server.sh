@@ -71,7 +71,7 @@ compare_version() {
                 if (diff) break
             }
             if (!diff && n != m) diff = (n == 3 || (m != 3 && n > m)) ? 1 : -1
-            print diff < 0 ? "older" : (diff > 0 ? "newer" : "same")
+            print (diff < 0 ? "older" : (diff > 0 ? "newer" : "same"))
         }
     ' || error_exit "Cannot compare installed version '$1' with release '$LATEST_VERSION'."
 }
