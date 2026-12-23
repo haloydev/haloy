@@ -2,6 +2,7 @@ package haloy
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -100,10 +101,24 @@ func addServerURL(url, token string, force bool) error {
 		return fmt.Errorf("failed to create config dir: %w", err)
 	}
 
+	clientConfigPath := filepath.Join(configDir, constants.ClientConfigFileName)
+	clientConfig, err := config.LoadClientConfig(clientConfigPath)
+	if err != nil {
+		return fmt.Errorf("failed to load client config: %w", err)
+	}
+
+	if clientConfig == nil {
+		clientConfig = &config.ClientConfig{}
+	}
+
+	// Update the config in memory first, so a rejected server never touches
+	// stored tokens.
+	tokenEnv := tokenEnvForServer(clientConfig.Servers, normalizedURL)
+	if err := clientConfig.AddServer(normalizedURL, tokenEnv, force); err != nil {
+		return fmt.Errorf("failed to add server: %w", err)
+	}
+
 	envFile := filepath.Join(configDir, constants.ConfigEnvFileName)
-
-	tokenEnv := generateTokenEnvName(normalizedURL)
-
 	env, err := godotenv.Read(envFile)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -115,20 +130,6 @@ func addServerURL(url, token string, force bool) error {
 	env[tokenEnv] = token
 	if err := godotenv.Write(env, envFile); err != nil {
 		return fmt.Errorf("failed to write env file: %w", err)
-	}
-
-	clientConfigPath := filepath.Join(configDir, constants.ClientConfigFileName)
-	clientConfig, err := config.LoadClientConfig(clientConfigPath)
-	if err != nil {
-		return fmt.Errorf("failed to load client config: %w", err)
-	}
-
-	if clientConfig == nil {
-		clientConfig = &config.ClientConfig{}
-	}
-
-	if err := clientConfig.AddServer(normalizedURL, tokenEnv, force); err != nil {
-		return fmt.Errorf("failed to add server: %w", err)
 	}
 
 	if err := config.SaveClientConfig(clientConfig, clientConfigPath); err != nil {
@@ -143,6 +144,31 @@ func addServerURL(url, token string, force bool) error {
 
 func generateTokenEnvName(url string) string {
 	return fmt.Sprintf("%s_%s", constants.EnvVarAPIToken, strings.ToUpper(helpers.SanitizeString(url)))
+}
+
+// tokenEnvForServer returns the environment variable name for a server's token.
+// A server that is already configured keeps its name. Generated names are not
+// unique, because all punctuation becomes an underscore, so a name that belongs
+// to another server gets a suffix derived from the address.
+func tokenEnvForServer(servers map[string]config.ServerConfig, url string) string {
+	name := servers[url].TokenEnv
+	if name == "" {
+		name = generateTokenEnvName(url)
+	}
+	if tokenEnvUsedByOther(servers, url, name) {
+		sum := sha256.Sum256([]byte(url))
+		name = fmt.Sprintf("%s_%X", generateTokenEnvName(url), sum[:4])
+	}
+	return name
+}
+
+func tokenEnvUsedByOther(servers map[string]config.ServerConfig, url, tokenEnv string) bool {
+	for otherURL, server := range servers {
+		if otherURL != url && server.TokenEnv == tokenEnv {
+			return true
+		}
+	}
+	return false
 }
 
 func ServerDeleteCmd() *cobra.Command {
@@ -188,7 +214,9 @@ func ServerDeleteCmd() *cobra.Command {
 
 			envFile := filepath.Join(configDir, constants.ConfigEnvFileName)
 			env, _ := godotenv.Read(envFile)
-			if _, exists := env[serverConfig.TokenEnv]; exists {
+			// Older versions could store the same name for two servers.
+			shared := tokenEnvUsedByOther(clientConfig.Servers, normalizedURL, serverConfig.TokenEnv)
+			if _, exists := env[serverConfig.TokenEnv]; exists && !shared {
 				delete(env, serverConfig.TokenEnv)
 				if err := godotenv.Write(env, envFile); err != nil {
 					ui.Warn("Failed to write env file: %v", err)
