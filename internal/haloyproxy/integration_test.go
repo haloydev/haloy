@@ -2,8 +2,12 @@ package haloyproxy
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,4 +118,138 @@ func TestClientAgainstRealControlServer(t *testing.T) {
 	if err := client.ReloadCerts(ctx); err != nil {
 		t.Fatalf("ReloadCerts() error = %v", err)
 	}
+}
+
+// Moving from a public API domain to private access: the proxy starts with the
+// persisted public route and must drop it once haloyd pushes the new config,
+// while the CLI on the server keeps working through localhost.
+func TestRemovingAPIDomainDropsPersistedPublicRoute(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "api")
+	}))
+	defer api.Close()
+	apiHost, apiPort, err := net.SplitHostPort(api.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Short base dir: the unix socket path must stay under ~104 bytes.
+	dataDir, err := os.MkdirTemp("", "haloy-int")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dataDir) })
+	proxyDir := filepath.Join(dataDir, constants.ProxyDir)
+	if err := os.MkdirAll(proxyDir, constants.ModeDirPrivate); err != nil {
+		t.Fatal(err)
+	}
+	snapshotPath := filepath.Join(proxyDir, constants.ProxySnapshotFileName)
+	backend := &proxywire.Backend{IP: apiHost, Port: apiPort}
+	public := &proxywire.Snapshot{SchemaVersion: proxywire.SchemaVersion, APIDomain: "api.example.com", APIBackend: backend}
+	if err := proxywire.WriteSnapshotFile(snapshotPath, public); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start the proxy the way haloy-proxy boots: from the snapshot file.
+	certManager, err := proxy.NewCertManager(filepath.Join(dataDir, constants.CertStorageDir), logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyServer := proxy.New(logger, certManager)
+	control := newControlServer(proxyServer, certManager, logger)
+	persisted, err := proxywire.ReadSnapshotFile(snapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := proxy.ConfigFromSnapshot(persisted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyServer.UpdateConfig(cfg)
+	control.recordApplied(persisted, "snapshot-file")
+
+	httpAddr, httpsAddr := freeAddrs(t)
+	if err := proxyServer.Start(httpAddr, httpsAddr); err != nil {
+		t.Fatal(err)
+	}
+	if err := control.Start(filepath.Join(proxyDir, constants.ProxySocketFileName)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		control.Shutdown(ctx)
+		proxyServer.Shutdown(ctx)
+	})
+
+	get := func(url, addr string) (int, string) {
+		t.Helper()
+		client := &http.Client{
+			Timeout: 5 * time.Second,
+			Transport: &http.Transport{
+				DisableKeepAlives: true,
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+				DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+					var dialer net.Dialer
+					return dialer.DialContext(ctx, network, addr)
+				},
+			},
+		}
+		resp, err := client.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+	checkLocalhost := func() {
+		t.Helper()
+		if status, body := get("http://localhost/v1/version", httpAddr); status != http.StatusOK || body != "api" {
+			t.Errorf("on-server localhost access: status = %d body = %q, want the API", status, body)
+		}
+	}
+
+	if status, body := get("https://api.example.com/v1/version", httpsAddr); status != http.StatusOK || body != "api" {
+		t.Fatalf("public route before removal: status = %d body = %q, want the API", status, body)
+	}
+	checkLocalhost()
+
+	private := &proxywire.Snapshot{SchemaVersion: proxywire.SchemaVersion, APIBackend: backend}
+	if err := proxyclient.New(dataDir, logger).Push(context.Background(), private); err != nil {
+		t.Fatal(err)
+	}
+
+	if status, _ := get("https://api.example.com/v1/version", httpsAddr); status != http.StatusNotFound {
+		t.Errorf("public route after removal: status = %d, want %d", status, http.StatusNotFound)
+	}
+	checkLocalhost()
+
+	// A proxy restart must not bring the route back.
+	persisted, err = proxywire.ReadSnapshotFile(snapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if persisted.APIDomain != "" {
+		t.Errorf("persisted API domain = %q, want none", persisted.APIDomain)
+	}
+}
+
+// freeAddrs returns two different free loopback addresses.
+func freeAddrs(t *testing.T) (string, string) {
+	t.Helper()
+	var addrs [2]string
+	for i := range addrs {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		addrs[i] = listener.Addr().String()
+	}
+	return addrs[0], addrs[1]
 }

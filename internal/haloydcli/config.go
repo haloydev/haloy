@@ -155,7 +155,8 @@ Note: After changing configuration, restart haloyd for changes to take effect.`,
 				}
 
 				if value == "" {
-					ui.Info("API domain removed. The API is no longer served on a public domain")
+					ui.Info("API domain removed from the configuration. The API stays available there until haloyd restarts")
+					ui.Info("Run 'haloyd verify' after the restart to confirm that haloy-proxy applied the change")
 				} else {
 					ui.Info("API domain set to: %s", value)
 				}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +17,8 @@ import (
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/helpers"
+	"github.com/haloydev/haloy/internal/proxyclient"
+	"github.com/haloydev/haloy/internal/proxywire"
 	"github.com/haloydev/haloy/internal/ui"
 	"github.com/spf13/cobra"
 )
@@ -32,7 +35,8 @@ Checks performed:
   - Docker daemon is accessible
   - Docker network exists
   - API is responding (if service is running)
-  - API is responding on the private address (if api-listen is set)`,
+  - API is responding on the private address (if api-listen is set)
+  - haloy-proxy uses the current API domain setting and routes`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runVerify()
 		},
@@ -56,6 +60,7 @@ func runVerify() error {
 		checkDocker,
 		checkDockerNetwork,
 		checkAPIHealth,
+		checkProxyConfig,
 	}
 	if addr := configuredPrivateAPIAddr(); addr != "" {
 		checks = append(checks, func() checkResult { return checkPrivateAPIHealth(addr) })
@@ -413,6 +418,55 @@ func checkPrivateAPIHealth(addr string) checkResult {
 		passed:  true,
 		message: fmt.Sprintf("responding at %s", endpoint),
 	}
+}
+
+// checkProxyConfig confirms that the proxy applied haloyd's latest routing
+// snapshot and that the snapshot matches the configured API domain. The proxy
+// keeps its last config when an update fails, so a removed API domain could
+// otherwise stay public unnoticed.
+func checkProxyConfig() checkResult {
+	const name = "Proxy config"
+	fail := func(format string, args ...any) checkResult {
+		return checkResult{name: name, passed: false, message: fmt.Sprintf(format, args...)}
+	}
+
+	configDir, err := config.HaloydConfigDir()
+	if err != nil {
+		return fail("failed to determine config dir: %v", err)
+	}
+	cfg, err := loadHaloydConfig(configDir)
+	if err != nil {
+		return fail("%v", err)
+	}
+	dataDir, err := config.DataDir()
+	if err != nil {
+		return fail("failed to determine data dir: %v", err)
+	}
+
+	snapshot, err := proxywire.ReadSnapshotFile(filepath.Join(dataDir, constants.ProxyDir, constants.ProxySnapshotFileName))
+	if err != nil {
+		return fail("no routing snapshot from haloyd (service may not be running): %v", err)
+	}
+	if !strings.EqualFold(snapshot.APIDomain, cfg.PublicAPIDomain()) {
+		return fail("haloyd still uses API domain %q, but %q is configured; restart haloyd: %s",
+			snapshot.APIDomain, cfg.PublicAPIDomain(), helpers.RestartCommand())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), apiHealthCheckTimeout)
+	defer cancel()
+	status, err := proxyclient.New(dataDir, slog.New(slog.DiscardHandler)).Status(ctx)
+	if err != nil {
+		return fail("could not get haloy-proxy status: %v", err)
+	}
+	if status.ConfigHash != snapshot.Hash() {
+		return fail("haloy-proxy has not applied the latest routes, so old routes may still be active; check the haloyd and haloy-proxy logs, and that haloy-proxy is up to date")
+	}
+
+	message := "up to date, no public API domain"
+	if snapshot.APIDomain != "" {
+		message = "up to date, API domain " + snapshot.APIDomain
+	}
+	return checkResult{name: name, passed: true, message: message}
 }
 
 func configuredAPIDomain() (string, error) {
