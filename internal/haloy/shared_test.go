@@ -212,7 +212,7 @@ func TestDeployClientAuthRequiresServerSupport(t *testing.T) {
 	defer srv.Close()
 	target := targetWithServer(srv.URL)
 	target.Domains = []config.Domain{{Canonical: "app.example.com", ClientAuth: &config.ClientAuth{CAPEM: "test CA"}}}
-	err := deployTarget(t.Context(), target, config.DeployConfig{}, ".", "test", "", true)
+	err := deployTarget(t.Context(), target, config.DeployConfig{}, ".", "test", "", true, apitypes.DomainPolicy{})
 	if err == nil || !strings.Contains(err.Error(), "cannot confirm domain client authentication") {
 		t.Fatalf("expected client authentication preflight failure, got %v", err)
 	}

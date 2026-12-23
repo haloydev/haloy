@@ -191,39 +191,15 @@ func (lb *LogBroker) SubscribeDeployment(deploymentID string) <-chan LogEntry {
 		return existingCh
 	}
 
-	// Create new subscription
-	ch := make(chan LogEntry, 100)
-
-	// Copy buffered logs
-	var bufferCopy []LogEntry
-	if buffer, exists := lb.deploymentBuffer[deploymentID]; exists && len(buffer) > 0 {
-		bufferCopy = make([]LogEntry, len(buffer))
-		copy(bufferCopy, buffer)
+	// Replay buffered events in order before accepting live messages.
+	// The channel has room for the full replay and a burst of live logs.
+	// No asynchronous writer can race with terminal-event unsubscription.
+	buffer := lb.deploymentBuffer[deploymentID]
+	ch := make(chan LogEntry, len(buffer)+lb.maxBuffer)
+	for _, entry := range buffer {
+		ch <- entry
 	}
-
-	// Store the channel
 	lb.deploymentStreams[deploymentID] = ch
-
-	// Send buffered logs in a separate goroutine
-	if len(bufferCopy) > 0 {
-		go func() {
-			for _, entry := range bufferCopy {
-				select {
-				case ch <- entry:
-				case <-time.After(2 * time.Second):
-					// Timeout, close the channel
-					lb.mutex.Lock()
-					if existingCh, exists := lb.deploymentStreams[deploymentID]; exists && existingCh == ch {
-						close(ch)
-						delete(lb.deploymentStreams, deploymentID)
-						delete(lb.deploymentBuffer, deploymentID)
-					}
-					lb.mutex.Unlock()
-					return
-				}
-			}
-		}()
-	}
 
 	return ch
 }

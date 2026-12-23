@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	"github.com/haloydev/haloy/internal/apitypes"
+	"github.com/haloydev/haloy/internal/config"
+	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/deploy"
 	"github.com/haloydev/haloy/internal/docker"
 	"github.com/haloydev/haloy/internal/logging"
@@ -36,8 +38,7 @@ func (s *APIServer) handleDeploy() http.HandlerFunc {
 			return
 		}
 
-		if req.TargetConfig.RequiresClientAuth() && !compatibleProxy(s.currentProxy(r.Context())) {
-			http.Error(w, "Client authentication requires a running, compatible haloy-proxy", http.StatusServiceUnavailable)
+		if !s.admitDomains(w, r, req.TargetConfig, req.DeploymentID, req.DomainPolicy) {
 			return
 		}
 
@@ -50,7 +51,7 @@ func (s *APIServer) handleDeploy() http.HandlerFunc {
 
 			cli, err := docker.NewClient(ctx)
 			if err != nil {
-				deploymentLogger.Error("Failed to create Docker client", "error", err)
+				logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Failed to create Docker client", err)
 				return
 			}
 			defer cli.Close()
@@ -88,4 +89,29 @@ func (s *APIServer) handleDeploymentLogs() http.HandlerFunc {
 
 		streamSSELogs(w, r, streamConfig)
 	}
+}
+
+// An older CLI can discard client_auth from both copies of a deployment.
+// Require an explicit policy version even on apparently public domains.
+func (s *APIServer) admitDomains(w http.ResponseWriter, r *http.Request, target config.TargetConfig, id string, policy apitypes.DomainPolicy) bool {
+	if len(target.Domains) == 0 && len(policy.AllowPublicHosts) == 0 {
+		return true
+	}
+	if policy.DomainPolicyVersion != constants.DomainPolicyVersion {
+		http.Error(w, "Upgrade the Haloy CLI before deploying or rolling back domains (domain-policy-v1 required)", http.StatusBadRequest)
+		return false
+	}
+	if (target.RequiresClientAuth() || len(policy.AllowPublicHosts) > 0) && !compatibleProxy(s.currentProxy(r.Context())) {
+		http.Error(w, "Client authentication requires a running, compatible haloy-proxy", http.StatusServiceUnavailable)
+		return false
+	}
+	if s.domainPolicy == nil {
+		http.Error(w, "Domain policy unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	if err := s.domainPolicy(target, id, policy.AllowPublicHosts); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return false
+	}
+	return true
 }

@@ -120,41 +120,11 @@ func Run(debug bool) {
 	proxyClient.Start(ctx)
 	apiServer.SetProxyStatusFunc(proxyClient.Status)
 
-	// The API is served on a loopback listener; the proxy forwards API-domain
-	// and localhost API traffic to it.
-	apiListenAddr := net.JoinHostPort(constants.HaloydAPIHost, constants.HaloydAPIPort)
-	go func() {
-		if err := apiServer.ListenAndServe(apiListenAddr); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logging.LogFatal(logger, "API listener failed", "addr", apiListenAddr, "error", err)
-		}
-	}()
-
-	// Optionally serve the API on a private address too, such as a VPN address.
-	if addr := haloydConfig.PrivateAPIAddr(); addr != "" {
-		go servePrivateAPI(ctx, apiServer.Serve, addr, privateAPIRetryDelay, logger)
-	}
-
 	// Get API domain for proxy routing. Without one the proxy must not route any
 	// host to the API over HTTPS: a "localhost" domain here would match remote
 	// requests with a spoofed Host header. The CLI on this server still reaches
 	// the API at http://localhost, which the proxy limits to loopback clients.
 	apiDomain := haloydConfig.PublicAPIDomain()
-
-	if err := proxyClient.WaitReady(ctx, 30*time.Second); err != nil {
-		logger.Error("haloy-proxy is not responding; no traffic is being served. "+
-			"Make sure the haloy-proxy service is installed and running "+
-			"(re-run the server install/upgrade script if it is missing). "+
-			"haloyd keeps retrying in the background.",
-			"error", err)
-	}
-
-	// Seed the proxy with a snapshot without app routes before the initial
-	// deployment discovery so the control plane stays reachable even if
-	// discovery or certificate renewal fails.
-	initialSnapshot, _ := buildSnapshot(nil, nil, apiDomain, nil)
-	if err := proxyClient.Push(ctx, initialSnapshot); err != nil {
-		logger.Warn("Failed to push initial proxy config", "error", err)
-	}
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
@@ -184,14 +154,55 @@ func Run(debug bool) {
 
 	updater := NewUpdater(updaterConfig)
 
-	// Start Docker event listener BEFORE initial update so events aren't lost
-	// during long-running health check retries. Buffer allows events to queue.
+	// Queue start events before accepting deployments. Proxy readiness and
+	// initial health checks can delay processing their completion signals.
 	eventsChan := make(chan ContainerEvent, 100)
 	errorsChan := make(chan error)
 	// Signals that the event stream was interrupted and re-established, so
 	// events may have been missed and a full resync is needed.
 	resyncChan := make(chan struct{}, 1)
 	go listenForDockerEvents(ctx, cli, eventsChan, errorsChan, resyncChan, logger)
+
+	containers, err := docker.GetAppContainers(ctx, cli, true, "")
+	if err != nil {
+		logging.LogFatal(logger, "Failed to read domain ownership", "error", err)
+	}
+	policy, err := loadDomainPolicy(db, containers, filepath.Join(dataDir, constants.ProxyDir, constants.ProxySnapshotFileName))
+	if err != nil {
+		logging.LogFatal(logger, "Failed to initialize domain protection", "error", err)
+	}
+	updater.publisher.policy = policy
+	apiServer.SetDomainPolicyFunc(updater.publisher.admitDomains)
+
+	// The API is served on a loopback listener; the proxy forwards API-domain
+	// and localhost API traffic to it.
+	apiListenAddr := net.JoinHostPort(constants.HaloydAPIHost, constants.HaloydAPIPort)
+	go func() {
+		if err := apiServer.ListenAndServe(apiListenAddr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logging.LogFatal(logger, "API listener failed", "addr", apiListenAddr, "error", err)
+		}
+	}()
+
+	// Optionally serve the API on a private address too, such as a VPN address.
+	if addr := haloydConfig.PrivateAPIAddr(); addr != "" {
+		go servePrivateAPI(ctx, apiServer.Serve, addr, privateAPIRetryDelay, logger)
+	}
+
+	if err := proxyClient.WaitReady(ctx, 30*time.Second); err != nil {
+		logger.Error("haloy-proxy is not responding; no traffic is being served. "+
+			"Make sure the haloy-proxy service is installed and running "+
+			"(re-run the server install/upgrade script if it is missing). "+
+			"haloyd keeps retrying in the background.",
+			"error", err)
+	}
+
+	// Seed the proxy with a snapshot without app routes before the initial
+	// deployment discovery so the control plane stays reachable even if
+	// discovery or certificate renewal fails.
+	initialSnapshot, _ := buildSnapshot(nil, nil, apiDomain, nil)
+	if err := proxyClient.Push(ctx, initialSnapshot); err != nil {
+		logger.Warn("Failed to push initial proxy config", "error", err)
+	}
 
 	debouncedEventsChan := make(chan debouncedAppEvent)
 
@@ -307,6 +318,10 @@ func Run(debug bool) {
 						return
 					}
 
+					if err := updater.publisher.deploymentResult(de.AppName, de.DeploymentID, de.Domains); err != nil {
+						logging.LogDeploymentFailed(deploymentLogger, de.DeploymentID, de.AppName, "Deployment failed", err)
+						return
+					}
 					canonicalDomains := make([]string, 0, len(de.Domains))
 					if newDeploymentSucceeded {
 						for _, domain := range appDeployment.Labels.Domains {

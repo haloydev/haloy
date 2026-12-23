@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
 	"github.com/haloydev/haloy/internal/proxywire"
+	"github.com/haloydev/haloy/internal/storage"
 )
 
 // buildSnapshot converts deployments into a proxy routing snapshot.
@@ -21,14 +21,24 @@ func buildSnapshot(
 	apiDomain string,
 	includeInstance func(DeploymentInstance) bool,
 ) (*proxywire.Snapshot, map[string][]string) {
+	return (domainPolicy{}).buildSnapshot(deployments, failedDeployments, apiDomain, includeInstance)
+}
+
+func (policy domainPolicy) buildSnapshot(deployments, failedDeployments map[string]Deployment, apiDomain string, includeInstance func(DeploymentInstance) bool) (*proxywire.Snapshot, map[string][]string) {
 	type hostClaims struct {
 		apps      []string
 		protected bool
+		denied    bool
 	}
 	claims := make(map[string]hostClaims)
 	var routes []proxywire.Route
-	addRoutes := func(app string, domains []config.Domain, backends []proxywire.Backend) {
-		for _, domain := range domains {
+	addRoutes := func(app string, d Deployment, backends []proxywire.Backend, failed bool) {
+		request := storage.HostOwner{App: app, DeploymentID: d.Labels.DeploymentID}
+		for _, domain := range d.Labels.Domains {
+			names := hostnames(domain)
+			if failed && domain.ClientAuth != nil && policy.superseded(names, deployments) {
+				continue
+			}
 			if domain.Canonical == "" {
 				continue
 			}
@@ -42,11 +52,18 @@ func buildSnapshot(
 				route.ClientCAPEM = domain.ClientAuth.CAPEM
 			}
 			routes = append(routes, route)
-			for _, name := range append([]string{domain.Canonical}, domain.Aliases...) {
-				host := strings.ToLower(name)
+			for _, host := range names {
 				c := claims[host]
 				c.apps = append(c.apps, app)
 				c.protected = c.protected || domain.ClientAuth != nil
+				if owner, held := policy.owners[host]; held {
+					c.protected = true
+					if domain.ClientAuth == nil {
+						c.denied = c.denied || failed || len(backends) == 0 || policy.grants[host] != request
+					} else if owner.App != "" && owner.App != app {
+						c.denied = true
+					}
+				}
 				claims[host] = c
 			}
 		}
@@ -60,21 +77,21 @@ func buildSnapshot(
 			}
 			backends = append(backends, proxywire.Backend{IP: inst.IP, Port: inst.Port})
 		}
-		addRoutes(appName, d.Labels.Domains, backends)
+		addRoutes(appName, d, backends, false)
 	}
 
 	for appName, d := range failedDeployments {
 		if _, exists := deployments[appName]; exists {
 			continue
 		}
-		addRoutes(appName, d.Labels.Domains, nil)
+		addRoutes(appName, d, nil, true)
 	}
 
 	// Resolve all claims together, including failed deployments. Never let
 	// a public claimant inherit a protected host because of iteration order.
 	conflicts := make(map[string][]string)
 	for host, c := range claims {
-		if c.protected && (len(c.apps) > 1 || strings.EqualFold(host, apiDomain)) {
+		if c.protected && (c.denied || len(c.apps) > 1 || strings.EqualFold(host, apiDomain)) {
 			slices.Sort(c.apps)
 			conflicts[host] = slices.Compact(c.apps)
 		}

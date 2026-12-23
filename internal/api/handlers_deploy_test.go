@@ -184,8 +184,8 @@ func TestClientAuthRequiresRunningProxy(t *testing.T) {
 		handler http.HandlerFunc
 		body    any
 	}{
-		{"/v1/deploy", s.handleDeploy(), apitypes.DeployRequest{DeploymentID: "new", TargetConfig: target}},
-		{"/v1/rollback", s.handleRollback(), apitypes.RollbackRequest{TargetDeploymentID: "old", NewDeploymentID: "new", NewTargetConfig: target}},
+		{"/v1/deploy", s.handleDeploy(), apitypes.DeployRequest{DomainPolicy: apitypes.DomainPolicy{DomainPolicyVersion: 1}, DeploymentID: "new", TargetConfig: target}},
+		{"/v1/rollback", s.handleRollback(), apitypes.RollbackRequest{DomainPolicy: apitypes.DomainPolicy{DomainPolicyVersion: 1}, TargetDeploymentID: "old", NewDeploymentID: "new", NewTargetConfig: target}},
 	} {
 		t.Run(tt.path, func(t *testing.T) {
 			body, err := json.Marshal(tt.body)
@@ -198,5 +198,36 @@ func TestClientAuthRequiresRunningProxy(t *testing.T) {
 				t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
 			}
 		})
+	}
+}
+
+func TestDomainPolicyAdmission(t *testing.T) {
+	s := newTestAPIServerForDeploy()
+	target := config.TargetConfig{Name: "app", Server: "example.com", Domains: []config.Domain{{Canonical: "app.example.com"}}}
+	for _, tc := range []struct {
+		handler http.HandlerFunc
+		body    any
+	}{
+		{s.handleDeploy(), apitypes.DeployRequest{DeploymentID: "new", TargetConfig: target}},
+		{s.handleRollback(), apitypes.RollbackRequest{NewDeploymentID: "new", TargetDeploymentID: "old", NewTargetConfig: target}},
+	} {
+		body, err := json.Marshal(tc.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rr := httptest.NewRecorder()
+		tc.handler.ServeHTTP(rr, httptest.NewRequest("POST", "/", bytes.NewReader(body)))
+		if rr.Code != 400 || !strings.Contains(rr.Body.String(), "Upgrade the Haloy CLI") {
+			t.Fatalf("legacy request: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	r := httptest.NewRequest("POST", "/", nil)
+	if !s.admitDomains(httptest.NewRecorder(), r, config.TargetConfig{}, "id", apitypes.DomainPolicy{}) {
+		t.Fatal("rejected domainless target")
+	}
+	s.SetDomainPolicyFunc(func(c config.TargetConfig, id string, hosts []string) error { return os.ErrPermission })
+	w := httptest.NewRecorder()
+	if s.admitDomains(w, r, target, "id", apitypes.DomainPolicy{DomainPolicyVersion: 1}) || w.Code != 409 {
+		t.Fatalf("policy failure ignored: %d", w.Code)
 	}
 }

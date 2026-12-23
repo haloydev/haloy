@@ -127,7 +127,16 @@ func (c *Client) pushLocked(ctx context.Context, snap *proxywire.Snapshot) error
 		return fmt.Errorf("proxy rejected config push: %s: %s", resp.Status, readErrorBody(resp.Body))
 	}
 
-	c.logger.Debug("Proxy config pushed", "routes", len(snap.Routes), "config_hash", snap.Hash())
+	var ack struct {
+		Hash string `json:"config_hash"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&ack); err != nil {
+		return fmt.Errorf("decode proxy acknowledgement: %w", err)
+	}
+	if ack.Hash != snap.Hash() {
+		return fmt.Errorf("proxy did not acknowledge the requested routing snapshot (received %q)", ack.Hash)
+	}
+	c.logger.Debug("Proxy config pushed", "routes", len(snap.Routes), "config_hash", ack.Hash)
 	return nil
 }
 

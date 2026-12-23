@@ -141,3 +141,19 @@ func TestWaitReadyAndReloadCerts(t *testing.T) {
 		t.Fatalf("ReloadCerts() error = %v", err)
 	}
 }
+
+func TestPushRequiresMatchingAcknowledgement(t *testing.T) {
+	dir := tempDataDir(t)
+	socket, err := net.Listen("unix", filepath.Join(dir, constants.ProxyDir, constants.ProxySocketFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{"config_hash": "stale"})
+	})}
+	go server.Serve(socket)
+	t.Cleanup(func() { server.Close() })
+	if err := New(dir, testLogger()).Push(t.Context(), testSnapshot()); err == nil {
+		t.Fatal("accepted mismatched acknowledgement")
+	}
+}

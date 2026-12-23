@@ -11,7 +11,13 @@ type HealthResponse struct {
 	Service string `json:"service"`
 }
 
+type DomainPolicy struct {
+	DomainPolicyVersion int      `json:"domainPolicyVersion,omitempty"`
+	AllowPublicHosts    []string `json:"allowPublicHosts,omitempty"`
+}
+
 type DeployRequest struct {
+	DomainPolicy
 	DeploymentID string              `json:"deploymentID"`
 	TargetConfig config.TargetConfig `json:"targetConfig"`
 	// DeployConfig without resolved secrets and with target extracted. Saved on server for rollbacks
@@ -19,6 +25,7 @@ type DeployRequest struct {
 }
 
 type RollbackRequest struct {
+	DomainPolicy
 	TargetDeploymentID string              `json:"targetDeploymentID"`
 	NewDeploymentID    string              `json:"newDeploymentID"`
 	NewTargetConfig    config.TargetConfig `json:"newTargetConfig"`

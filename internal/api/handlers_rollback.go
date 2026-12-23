@@ -40,8 +40,7 @@ func (s *APIServer) handleRollback() http.HandlerFunc {
 			return
 		}
 
-		if deployConfig.RequiresClientAuth() && !compatibleProxy(s.currentProxy(r.Context())) {
-			http.Error(w, "Client authentication requires a running, compatible haloy-proxy", http.StatusServiceUnavailable)
+		if !s.admitDomains(w, r, deployConfig, req.NewDeploymentID, req.DomainPolicy) {
 			return
 		}
 
@@ -54,13 +53,13 @@ func (s *APIServer) handleRollback() http.HandlerFunc {
 
 			cli, err := docker.NewClient(ctx)
 			if err != nil {
-				deploymentLogger.Error("Failed to create Docker client", "error", err)
+				logging.LogDeploymentFailed(deploymentLogger, req.NewDeploymentID, deployConfig.Name, "Failed to create Docker client", err)
 				return
 			}
 			defer cli.Close()
 
 			if err := deploy.RollbackApp(ctx, cli, s.db, deployConfig, req.TargetDeploymentID, req.NewDeploymentID, deploymentLogger); err != nil {
-				deploymentLogger.Error("Deployment failed", "app", deployConfig.Name, "error", err)
+				logging.LogDeploymentFailed(deploymentLogger, req.NewDeploymentID, deployConfig.Name, "Rollback failed", err)
 				return
 			}
 			deploymentLogger.Info("Rollback initiated", "app", deployConfig.Name, "deploymentID", req.NewDeploymentID)

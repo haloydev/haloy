@@ -25,7 +25,8 @@ const (
 
 	// Store each authenticated domain and its aliases together with their
 	// policy. Older daemons ignore this label and cannot serve a public route.
-	LabelAuthenticatedDomain = "dev.haloy.authenticated-domain.%d"
+	LabelAuthenticatedDomainPrefix = "dev.haloy.authenticated-domain."
+	LabelAuthenticatedDomain       = LabelAuthenticatedDomainPrefix + "%d"
 )
 
 type ContainerLabels struct {
@@ -69,7 +70,7 @@ func ParseContainerLabels(labels map[string]string) (*ContainerLabels, error) {
 	for key, value := range labels {
 		var i, j int
 		switch {
-		case strings.HasPrefix(key, "dev.haloy.authenticated-domain."):
+		case strings.HasPrefix(key, LabelAuthenticatedDomainPrefix):
 			if _, err := fmt.Sscanf(key, LabelAuthenticatedDomain, &i); err != nil || i < 0 || key != fmt.Sprintf(LabelAuthenticatedDomain, i) {
 				return nil, fmt.Errorf("invalid authenticated domain label %q", key)
 			}

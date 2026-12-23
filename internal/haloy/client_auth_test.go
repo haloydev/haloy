@@ -25,7 +25,10 @@ func TestDeploySnapshotsClientCAForRollback(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /v1/version", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(apitypes.VersionResponse{Capabilities: []string{constants.CapabilityClientAuth}})
+		json.NewEncoder(w).Encode(apitypes.VersionResponse{Capabilities: []string{constants.CapabilityClientAuth, constants.CapabilityDomainPolicy}})
+	})
+	mux.HandleFunc("GET /v1/deploy/{id}/logs", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `data: {"deploymentID":%q,"isDeploymentComplete":true,"isDeploymentSuccess":true}`+"\n\n", r.PathValue("id"))
 	})
 	mux.HandleFunc("POST /v1/deploy", func(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&deploy); err != nil {
@@ -72,6 +75,7 @@ targets:
 	cmd.SetArgs([]string{"--targets", "app", "--no-logs"})
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
 	want := []config.Domain{{Canonical: "app.example.com", ClientAuth: &config.ClientAuth{CAPEM: string(ca)}, TrustedProxy: "cloudflare"}}
+	require.Equal(t, constants.DomainPolicyVersion, deploy.DomainPolicyVersion)
 	require.Equal(t, want, deploy.TargetConfig.Domains)
 	require.Equal(t, want, deploy.RollbackDeployConfig.Domains)
 
@@ -79,6 +83,7 @@ targets:
 	cmd = RollbackAppCmd(&path, &appCmdFlags{})
 	cmd.SetArgs([]string{deploy.DeploymentID, "--targets", "app", "--no-logs"})
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	require.Equal(t, constants.DomainPolicyVersion, rollback.DomainPolicyVersion)
 	require.Equal(t, want, rollback.NewTargetConfig.Domains)
 }
 

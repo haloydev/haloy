@@ -39,7 +39,13 @@ type APIServer struct {
 	imagePrune                func(context.Context, apitypes.ImagePruneRequest) (apitypes.ImagePruneResponse, error)
 	registryAuthProvider      func(config.Image) (*config.RegistryAuth, error)
 	registryLoginCheck        func(context.Context, config.RegistryAuth) error
+	domainPolicy              func(config.TargetConfig, string, []string) error
 	proxyStatus               func(context.Context) (*proxywire.Status, error)
+}
+
+// SetDomainPolicyFunc installs the publisher's admission check before serving.
+func (s *APIServer) SetDomainPolicyFunc(fn func(config.TargetConfig, string, []string) error) {
+	s.domainPolicy = fn
 }
 
 // SetProxyStatusFunc wires the haloy-proxy status lookup used by the version

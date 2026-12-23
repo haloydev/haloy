@@ -35,7 +35,7 @@ func (s *APIServer) handleVersion() http.HandlerFunc {
 			Version:                    constants.Version,
 			RequiredProxyGeneration:    proxywire.ProxyGeneration,
 			RequiredProxySchemaVersion: proxywire.SchemaVersion,
-			Capabilities:               []string{constants.CapabilityLayerUpload, constants.CapabilityImagePreflight},
+			Capabilities:               []string{constants.CapabilityLayerUpload, constants.CapabilityImagePreflight, constants.CapabilityDomainPolicy},
 		}
 
 		if status := s.currentProxy(r.Context()); status != nil {

@@ -2,7 +2,7 @@ package haloy
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -16,8 +16,6 @@ import (
 	"github.com/haloydev/haloy/internal/cmdexec"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/configloader"
-	"github.com/haloydev/haloy/internal/constants"
-	"github.com/haloydev/haloy/internal/logging"
 	"github.com/haloydev/haloy/internal/ui"
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
@@ -25,6 +23,7 @@ import (
 
 func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 	var noLogsFlag bool
+	var allow []string
 
 	cmd := &cobra.Command{
 		Use:   "deploy",
@@ -93,16 +92,22 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 				warnPublicPorts(rawTargets[targetName], rawDeployConfig.Format)
 			}
 
+			policies, err := domainPolicies(resolvedTargets, allow)
+			if err != nil {
+				return err
+			}
 			capabilities, err := checkServersAuth(ctx, resolvedTargets)
 			if err != nil {
 				return err
 			}
-			for name, target := range resolvedTargets {
-				if target.RequiresClientAuth() {
-					if err := requireClientAuthSupport(target.Server, capabilities[name]); err != nil {
-						return err
-					}
+			var supportErrors []error
+			for _, name := range slices.Sorted(maps.Keys(resolvedTargets)) {
+				if err := checkDomainSupport(resolvedTargets[name], capabilities[name]); err != nil {
+					supportErrors = append(supportErrors, fmt.Errorf("target %q: %w", name, err))
 				}
+			}
+			if err := errors.Join(supportErrors...); err != nil {
+				return err
 			}
 
 			builds, pushes, uploads, localBuilds := ResolveImageBuilds(resolvedTargets)
@@ -209,6 +214,7 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 							deploymentID,
 							prefix,
 							noLogsFlag,
+							policies[targetName],
 						); err != nil {
 							return err
 						}
@@ -236,28 +242,12 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 	cmd.Flags().StringVarP(&flags.configPath, "config", "c", "", "Path to config file or directory (default: .)")
 	cmd.Flags().StringSliceVarP(&flags.targets, "targets", "t", nil, "Deploy to a specific targets (comma-separated)")
 	cmd.Flags().BoolVarP(&flags.all, "all", "a", false, "Deploy to all targets")
-	cmd.Flags().BoolVar(&noLogsFlag, "no-logs", false, "Don't stream haloyd deployment logs")
+	deploymentFlags(cmd, &noLogsFlag, &allow)
 	cmd.Flags().BoolVar(&flags.includeProtected, "include-protected", false, "Include protected targets when using --all")
 
 	cmd.RegisterFlagCompletionFunc("targets", completeTargetNames)
 
 	return cmd
-}
-
-// Older daemons may ignore unknown domain fields. Never send a protected
-// deployment to a server that has not confirmed support.
-func checkClientAuthSupport(ctx context.Context, api *apiclient.APIClient, target *config.TargetConfig) error {
-	if !target.RequiresClientAuth() {
-		return nil
-	}
-	return requireClientAuthSupport(target.Server, getServerCapabilities(ctx, api))
-}
-
-func requireClientAuthSupport(server string, capabilities serverCapabilities) error {
-	if !hasCapability(capabilities, constants.CapabilityClientAuth) {
-		return fmt.Errorf("server %s: cannot confirm domain client authentication support; check haloyd and haloy-proxy versions and health", server)
-	}
-	return nil
 }
 
 func deployTarget(
@@ -266,6 +256,7 @@ func deployTarget(
 	rollbackDeployConfig config.DeployConfig,
 	configPath, deploymentID, prefix string,
 	noLogs bool,
+	policy apitypes.DomainPolicy,
 ) error {
 	format := targetConfig.Format
 	server := targetConfig.Server
@@ -293,11 +284,13 @@ func deployTarget(
 		return &PrefixedError{Err: fmt.Errorf("unable to create API client: %w", err), Prefix: prefix}
 	}
 
-	if err := checkClientAuthSupport(ctx, api, &targetConfig); err != nil {
-		return &PrefixedError{Err: err, Prefix: prefix}
+	if len(targetConfig.Domains) > 0 {
+		if err := checkDomainSupport(targetConfig, getServerCapabilities(ctx, api)); err != nil {
+			return &PrefixedError{Err: err, Prefix: prefix}
+		}
 	}
-
 	request := apitypes.DeployRequest{
+		DomainPolicy:         policy,
 		TargetConfig:         targetConfig,
 		RollbackDeployConfig: rollbackDeployConfig,
 		DeploymentID:         deploymentID,
@@ -310,23 +303,8 @@ func deployTarget(
 		return &PrefixedError{Err: err, Prefix: prefix}
 	}
 
-	if !noLogs {
-		streamPath := fmt.Sprintf("deploy/%s/logs", deploymentID)
-
-		streamHandler := func(data string) bool {
-			var logEntry logging.LogEntry
-			if err := json.Unmarshal([]byte(data), &logEntry); err != nil {
-				pui.Warn("failed to unmarshal json: %v", err)
-				return false // we don't stop on these errors.
-			}
-
-			ui.DisplayLogEntry(logEntry, prefix)
-
-			// If deployment is complete we'll return true to signal stream should stop
-			return logEntry.IsDeploymentComplete
-		}
-
-		api.Stream(ctx, streamPath, streamHandler)
+	if err := waitForDeployment(ctx, api, deploymentID, prefix, noLogs); err != nil {
+		return &PrefixedError{Err: err, Prefix: prefix}
 	}
 
 	if len(postDeploy) > 0 {

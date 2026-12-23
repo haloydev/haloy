@@ -16,6 +16,8 @@ const (
 	DefaultReplicas          = 1
 	DefaultMinReadySeconds   = 0
 	DefaultImageDiskReserve  = 2 * 1024 * 1024 * 1024
+	CapabilityDomainPolicy   = "domain-policy-v1"
+	DomainPolicyVersion      = 1
 	CapabilityClientAuth     = "domain-client-auth"
 	CapabilityLayerUpload    = "layer-upload"
 	CapabilityImagePreflight = "image-disk-preflight"

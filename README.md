@@ -111,6 +111,14 @@ haloy status
 
 That's it! Your application is now deployed and accessible at your configured domain.
 
+## Domain protection and deployment results
+
+Use [mutual TLS](https://haloy.dev/docs/domain-configuration#mutual-tls) to require a client certificate on a hostname and its aliases. [Upgrade](https://haloy.dev/docs/upgrading) the CLI on developer machines and CI runners, then the server, before deploying domains. Existing configuration files still work.
+
+Haloy remembers protected hostnames across failures and restarts. To make a hostname public, remove its authentication settings and pass `--allow-public-host example.com` on that deploy or rollback. Repeat the flag for each affected alias.
+
+Both `haloy deploy` and `haloy rollback` wait for a confirmed result, including with `--no-logs`. A failed or unconfirmed deployment returns a nonzero exit status.
+
 ## Learn More
 - [Configuration Reference](https://haloy.dev/docs/configuration-reference)
 - [Commands Reference](https://haloy.dev/docs/commands-reference)

@@ -2,7 +2,6 @@ package haloy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -12,7 +11,6 @@ import (
 	"github.com/haloydev/haloy/internal/configloader"
 	"github.com/haloydev/haloy/internal/deploytypes"
 	"github.com/haloydev/haloy/internal/helpers"
-	"github.com/haloydev/haloy/internal/logging"
 	"github.com/haloydev/haloy/internal/ui"
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
@@ -20,6 +18,7 @@ import (
 
 func RollbackAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 	var noLogsFlag bool
+	var allow []string
 
 	cmd := &cobra.Command{
 		Use:   "rollback <deployment-id>",
@@ -48,99 +47,91 @@ Use 'haloy rollback-targets' to list available deployment IDs.`,
 				return err
 			}
 
-			if _, err := checkServersAuth(ctx, targets); err != nil {
+			caps, err := checkServersAuth(ctx, targets)
+			if err != nil {
 				return err
 			}
+			resolved := make(map[string]config.TargetConfig)
+			clients := make(map[string]*apiclient.APIClient)
+			for targetName, targetConfig := range targets {
+				server := targetConfig.Server
+				prefix := ""
+				if len(targets) > 1 {
+					prefix = targetName
+				}
 
-			newDeploymentID := createDeploymentID()
+				token, err := getToken(&targetConfig, server)
+				if err != nil {
+					return &PrefixedError{Err: fmt.Errorf("unable to get token: %w", err), Prefix: prefix}
+				}
 
-			servers := configloader.TargetsByServer(targets)
+				api, err := apiclient.New(server, token)
+				if err != nil {
+					return &PrefixedError{Err: fmt.Errorf("unable to create API client: %w", err), Prefix: prefix}
+				}
 
+				rollbackTargetsResponse, err := getRollbackTargets(ctx, api, targetConfig.Name)
+				if err != nil {
+					return &PrefixedError{Err: fmt.Errorf("failed to get available rollback targets: %w", err), Prefix: prefix}
+				}
+				var availableTarget deploytypes.RollbackTarget
+				for _, at := range rollbackTargetsResponse.Targets {
+					if at.DeploymentID == targetDeploymentID {
+						availableTarget = at
+					}
+				}
+				if availableTarget.DeploymentID == "" {
+					return &PrefixedError{Err: fmt.Errorf("deployment ID %s not found in available rollback targets", targetDeploymentID), Prefix: prefix}
+				}
+
+				if availableTarget.RawDeployConfig == nil {
+					return &PrefixedError{Err: errors.New("unable to find configuration for rollback"), Prefix: prefix}
+				}
+				newResolvedDeployConfig, err := configloader.ResolveSecrets(ctx, *availableTarget.RawDeployConfig, *configPath)
+				if err != nil {
+					return &PrefixedError{Err: fmt.Errorf("unable to resolve secrets for the deploy config. This usually occurs when secrets names have been changed or deleted between deployments: %w", err), Prefix: prefix}
+				}
+				newResolvedTargetConfig, err := configloader.MergeToTarget(newResolvedDeployConfig, config.TargetConfig{}, newResolvedDeployConfig.Name, format)
+				if err != nil {
+					return &PrefixedError{Err: fmt.Errorf("failed to merge to target: %w", err), Prefix: prefix}
+				}
+				if err := checkDomainSupport(newResolvedTargetConfig, caps[targetName]); err != nil {
+					return &PrefixedError{Err: err, Prefix: prefix}
+				}
+				resolved[targetName] = newResolvedTargetConfig
+				clients[targetName] = api
+			}
+			policies, err := domainPolicies(resolved, allow)
+			if err != nil {
+				return err
+			}
 			g, ctx := errgroup.WithContext(ctx)
-			for _, targetNames := range servers {
+			for _, targetNames := range configloader.TargetsByServer(targets) {
 				g.Go(func() error {
 					for _, targetName := range targetNames {
-
-						targetConfig, exists := targets[targetName]
-						if !exists {
-							return fmt.Errorf("could not find target for %s", targetName)
-						}
-
-						server := targetConfig.Server
+						api := clients[targetName]
 						prefix := ""
 						if len(targets) > 1 {
 							prefix = targetName
 						}
-
-						token, err := getToken(&targetConfig, server)
-						if err != nil {
-							return &PrefixedError{Err: fmt.Errorf("unable to get token: %w", err), Prefix: prefix}
-						}
-
-						api, err := apiclient.New(server, token)
-						if err != nil {
-							return &PrefixedError{Err: fmt.Errorf("unable to create API client: %w", err), Prefix: prefix}
-						}
-
-						rollbackTargetsResponse, err := getRollbackTargets(ctx, api, targetConfig.Name)
-						if err != nil {
-							return &PrefixedError{Err: fmt.Errorf("failed to get available rollback targets: %w", err), Prefix: prefix}
-						}
-						var availableTarget deploytypes.RollbackTarget
-						for _, at := range rollbackTargetsResponse.Targets {
-							if at.DeploymentID == targetDeploymentID {
-								availableTarget = at
-							}
-						}
-						if availableTarget.DeploymentID == "" {
-							return &PrefixedError{Err: fmt.Errorf("deployment ID %s not found in available rollback targets", targetDeploymentID), Prefix: prefix}
-						}
-
-						if availableTarget.RawDeployConfig == nil {
-							return &PrefixedError{Err: errors.New("unable to find configuration for rollback"), Prefix: prefix}
-						}
-						newResolvedDeployConfig, err := configloader.ResolveSecrets(ctx, *availableTarget.RawDeployConfig, *configPath)
-						if err != nil {
-							return &PrefixedError{Err: fmt.Errorf("unable to resolve secrets for the deploy config. This usually occurs when secrets names have been changed or deleted between deployments: %w", err), Prefix: prefix}
-						}
-						newResolvedTargetConfig, err := configloader.MergeToTarget(newResolvedDeployConfig, config.TargetConfig{}, newResolvedDeployConfig.Name, format)
-						if err != nil {
-							return &PrefixedError{Err: fmt.Errorf("failed to merge to target: %w", err), Prefix: prefix}
-						}
-						if err := checkClientAuthSupport(ctx, api, &newResolvedTargetConfig); err != nil {
-							return &PrefixedError{Err: err, Prefix: prefix}
-						}
+						targetConfig := targets[targetName]
+						newDeploymentID := createDeploymentID()
 						request := apitypes.RollbackRequest{
 							TargetDeploymentID: targetDeploymentID,
 							NewDeploymentID:    newDeploymentID,
-							NewTargetConfig:    newResolvedTargetConfig,
+							NewTargetConfig:    resolved[targetName],
+							DomainPolicy:       policies[targetName],
 						}
 
-						ui.Info("Starting rollback for application: %s using server %s", targetConfig.Name, server)
+						ui.Info("Starting rollback for application: %s using server %s", targetConfig.Name, targetConfig.Server)
 
 						if err := api.Post(ctx, "rollback", request, nil); err != nil {
 							return &PrefixedError{Err: fmt.Errorf("rollback failed: %w", err), Prefix: prefix}
 						}
 
-						if !noLogsFlag {
-							streamPath := fmt.Sprintf("deploy/%s/logs", newDeploymentID)
-
-							streamHandler := func(data string) bool {
-								var logEntry logging.LogEntry
-								if err := json.Unmarshal([]byte(data), &logEntry); err != nil {
-									ui.Warn("failed to unmarshal json: %v", err)
-									return false // we don't stop on errors.
-								}
-
-								ui.DisplayLogEntry(logEntry, "")
-
-								// If deployment is complete we'll return true to signal stream should stop
-								return logEntry.IsDeploymentComplete
-							}
-
-							api.Stream(ctx, streamPath, streamHandler)
+						if err := waitForDeployment(ctx, api, newDeploymentID, prefix, noLogsFlag); err != nil {
+							return &PrefixedError{Err: err, Prefix: prefix}
 						}
-
 					}
 
 					return nil
@@ -154,7 +145,7 @@ Use 'haloy rollback-targets' to list available deployment IDs.`,
 	cmd.Flags().StringVarP(&flags.configPath, "config", "c", "", "Path to config file or directory (default: .)")
 	cmd.Flags().StringSliceVarP(&flags.targets, "targets", "t", nil, "Deploy to specific targets (comma-separated)")
 	cmd.Flags().BoolVarP(&flags.all, "all", "a", false, "Deploy to all targets")
-	cmd.Flags().BoolVar(&noLogsFlag, "no-logs", false, "Don't stream deployment logs")
+	deploymentFlags(cmd, &noLogsFlag, &allow)
 
 	cmd.RegisterFlagCompletionFunc("targets", completeTargetNames)
 

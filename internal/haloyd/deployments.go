@@ -242,21 +242,37 @@ func (dm *DeploymentManager) updateFailedDeployments(compareResult compareResult
 	activeDomains := deploymentDomainSet(activeDeployments)
 
 	for appName, deployment := range compareResult.RemovedDeployments {
-		if deploymentOverlapsDomains(deployment, activeDomains) {
-			if _, exists := dm.failedDeployments[appName]; exists {
-				delete(dm.failedDeployments, appName)
-				hasChanged = true
-			}
-			continue
-		}
 		dm.failedDeployments[appName] = deployment
 		hasChanged = true
 	}
 
 	for appName, deployment := range dm.failedDeployments {
-		if _, exists := activeDeployments[appName]; exists || deploymentOverlapsDomains(deployment, activeDomains) {
+		if _, exists := activeDeployments[appName]; exists {
 			delete(dm.failedDeployments, appName)
 			hasChanged = true
+			continue
+		}
+		if !deploymentOverlapsDomains(deployment, activeDomains) {
+			continue
+		}
+		// A renamed public app may take over a public route. Protected
+		// claims must reach the publisher even if another app is healthy.
+		labels := *deployment.Labels
+		labels.Domains = nil
+		for _, domain := range deployment.Labels.Domains {
+			if domain.ClientAuth != nil {
+				labels.Domains = append(labels.Domains, domain)
+			}
+		}
+		if len(labels.Domains) == len(deployment.Labels.Domains) {
+			continue
+		}
+		hasChanged = true
+		if len(labels.Domains) == 0 {
+			delete(dm.failedDeployments, appName)
+		} else {
+			deployment.Labels = &labels
+			dm.failedDeployments[appName] = deployment
 		}
 	}
 
