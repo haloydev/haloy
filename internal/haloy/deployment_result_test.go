@@ -97,7 +97,7 @@ func TestRollbackPublicHostsPerTarget(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	path := filepath.Join(t.TempDir(), "haloy.yaml")
-	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, "server: %s\napi_token: {value: token}\ntargets:\n  a: {image: nginx}\n  b: {image: nginx}\n", srv.URL), 0600))
+	require.NoError(t, os.WriteFile(path, fmt.Appendf(nil, "server: %s\napi_token: {value: token}\ntargets:\n  a: {image: nginx}\n  b: {image: nginx}\n", srv.URL), 0o600))
 	cmd := RollbackAppCmd(&path, &appCmdFlags{})
 	cmd.SetArgs([]string{"old", "--all", "--no-logs", "--allow-public-host", "A.example.com", "--allow-public-host", "b.example.com"})
 	require.NoError(t, cmd.ExecuteContext(t.Context()))
