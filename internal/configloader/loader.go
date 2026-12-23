@@ -57,11 +57,14 @@ func Load(
 		}
 	}
 
-	return rawDeployConfig, "", nil
+	return rawDeployConfig, format, nil
 }
 
 func mergeImage(targetConfig config.TargetConfig, images map[string]*config.Image, baseImage *config.Image) (*config.Image, error) {
-	// Priority: target.Image > target.ImageKey > base.Image
+	if err := targetConfig.ValidateImageSelection(targetConfig.Format); err != nil {
+		return nil, err
+	}
+
 	if targetConfig.Image != nil {
 		// If base image exists, merge the override with the base
 		if baseImage != nil {
@@ -95,13 +98,18 @@ func mergeImage(targetConfig config.TargetConfig, images map[string]*config.Imag
 
 	if targetConfig.ImageKey != "" {
 		if images == nil {
-			return nil, fmt.Errorf("imageRef '%s' specified but no images map defined", targetConfig.ImageKey)
+			return nil, fmt.Errorf("named image '%s' specified but no images map defined", targetConfig.ImageKey)
 		}
 		img, exists := images[targetConfig.ImageKey]
-		if !exists {
-			return nil, fmt.Errorf("imageRef '%s' not found in images map", targetConfig.ImageKey)
+		if !exists || img == nil {
+			return nil, fmt.Errorf("named image '%s' not found in images map", targetConfig.ImageKey)
 		}
-		return img, nil
+		// Presets, defaults and build arguments must stay local to this target.
+		var resolved config.Image
+		if err := copier.CopyWithOption(&resolved, img, copier.Option{DeepCopy: true}); err != nil {
+			return nil, fmt.Errorf("copy named image '%s': %w", targetConfig.ImageKey, err)
+		}
+		return &resolved, nil
 	}
 
 	if baseImage != nil {
@@ -178,6 +186,7 @@ func MergeToTarget(deployConfig config.DeployConfig, targetConfig config.TargetC
 		return config.TargetConfig{}, fmt.Errorf("failed to resolve image for target '%s': %w", targetName, err)
 	}
 	tc.Image = mergedImage
+	tc.ImageKey = ""
 
 	if tc.Server == "" {
 		tc.Server = deployConfig.Server

@@ -54,7 +54,7 @@ func ValidateDeployConfigCmd(configPath *string) *cobra.Command {
 					}
 				}
 			} else {
-				mergedSingleTargetConfig, err := configloader.MergeToTarget(rawDeployConfig, config.TargetConfig{}, rawDeployConfig.Name, format)
+				mergedSingleTargetConfig, err := configloader.MergeToTarget(rawDeployConfig, rawDeployConfig.TargetConfig, rawDeployConfig.Name, format)
 				if err != nil {
 					collectedErrors = append(collectedErrors, fmt.Errorf("unable to extract config: %w", err))
 				} else {

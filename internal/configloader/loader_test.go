@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/haloydev/haloy/internal/config"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMergeToTarget(t *testing.T) {
@@ -698,7 +699,7 @@ func TestMergeImage(t *testing.T) {
 			images:      images,
 			baseImage:   baseImage,
 			expectError: true,
-			errMsg:      "imageRef 'nonexistent' not found in images map",
+			errMsg:      "named image 'nonexistent' not found in images map",
 		},
 		{
 			name: "imageKey with nil images map",
@@ -708,7 +709,7 @@ func TestMergeImage(t *testing.T) {
 			images:      nil,
 			baseImage:   baseImage,
 			expectError: true,
-			errMsg:      "imageRef 'web' specified but no images map defined",
+			errMsg:      "named image 'web' specified but no images map defined",
 		},
 		{
 			name:         "fallback to base image",
@@ -830,6 +831,49 @@ func TestExtractTargets(t *testing.T) {
 				t.Errorf("ExtractTargets() result count = %d, expected %d", len(result), tt.expectCount)
 			}
 		})
+	}
+}
+
+func TestExtractTargetsNamedImages(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "haloy.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(`server: haloy.example.com
+image: fallback:latest
+images:
+  web: nginx:alpine
+targets:
+  live:
+    image_key: web
+  staging:
+    image_key: web
+    preset: service
+`), 0o600))
+	dc, format, err := Load(t.Context(), path, nil, true)
+	require.NoError(t, err)
+	require.Equal(t, "yaml", format)
+	targets, err := ExtractTargets(dc, format)
+	require.NoError(t, err)
+	for _, target := range targets {
+		require.Equal(t, "nginx:alpine", target.Image.ImageRef())
+		require.Empty(t, target.ImageKey)
+		require.NoError(t, target.Validate(format))
+	}
+	require.Equal(t, config.HistoryStrategyLocal, targets["live"].Image.History.Strategy)
+	require.Equal(t, config.HistoryStrategyNone, targets["staging"].Image.History.Strategy)
+	require.Nil(t, dc.Images["web"].History)
+	require.Equal(t, "web", dc.Targets["live"].ImageKey)
+}
+
+func TestExtractTargetsRejectsConflictingImageSelection(t *testing.T) {
+	dc := config.DeployConfig{
+		Server: "haloy.example.com",
+		Images: map[string]*config.Image{"web": {Repository: "nginx"}},
+		Targets: map[string]*config.TargetConfig{
+			"live": {Image: &config.Image{Repository: "other"}, ImageKey: "web"},
+		},
+	}
+	for format, field := range map[string]string{"yaml": "image_key", "toml": "image_key", "json": "imageKey"} {
+		_, err := ExtractTargets(dc, format)
+		require.ErrorContains(t, err, "cannot specify both 'image' and '"+field+"'")
 	}
 }
 

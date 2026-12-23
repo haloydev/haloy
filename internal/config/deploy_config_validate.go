@@ -43,6 +43,14 @@ func (tc *TargetConfig) Validate(format string) error {
 	return tc.validate(format, false)
 }
 
+// ValidateImageSelection checks the user's choice before a named image is resolved.
+func (tc *TargetConfig) ValidateImageSelection(format string) error {
+	if tc.Image != nil && tc.ImageKey != "" {
+		return fmt.Errorf("cannot specify both 'image' and '%s' in target config", GetFieldNameForFormat(tc, "ImageKey", format))
+	}
+	return nil
+}
+
 func (tc *TargetConfig) validate(format string, allowCAFile bool) error {
 	if tc.Name == "" {
 		return errors.New("app 'name' is required")
@@ -63,8 +71,8 @@ func (tc *TargetConfig) validate(format string, allowCAFile bool) error {
 		}
 	}
 
-	if tc.Image != nil && tc.ImageKey != "" {
-		return fmt.Errorf("cannot specify both 'image' and 'imageRef' in target config")
+	if err := tc.ValidateImageSelection(format); err != nil {
+		return err
 	}
 
 	if tc.Image != nil {
