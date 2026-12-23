@@ -43,6 +43,7 @@ func NewWithTimeout(url, token string, timeout time.Duration) (*APIClient, error
 
 	cli := &APIClient{
 		client: &http.Client{
+			CheckRedirect: refuseRedirect,
 			Transport: &http.Transport{
 				DialContext:           newDialer(serverUrl).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
@@ -70,6 +71,13 @@ func newDialer(baseURL string) *net.Dialer {
 		dialer.Control = helpers.RequirePrivateAddr
 	}
 	return dialer
+}
+
+// refuseRedirect rejects every redirect. The API never redirects, and following
+// one could send the API token over plain HTTP: Go keeps the Authorization
+// header when only the scheme or port changes.
+func refuseRedirect(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("refusing redirect to %s://%s; the server address must point directly to the Haloy API", req.URL.Scheme, req.URL.Host)
 }
 
 func (c *APIClient) setAuthHeader(req *http.Request) {
@@ -290,7 +298,7 @@ func (c *APIClient) Stream(ctx context.Context, path string, handler func(data s
 		IdleConnTimeout:   0,     // No idle timeout
 		DisableKeepAlives: false, // Keep connections alive
 	}
-	streamingClient := &http.Client{Timeout: 0, Transport: streamingTransport}
+	streamingClient := &http.Client{Timeout: 0, Transport: streamingTransport, CheckRedirect: refuseRedirect}
 
 	url := fmt.Sprintf("%s/v1/%s", c.baseURL, path)
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)

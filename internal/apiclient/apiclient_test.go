@@ -3,6 +3,7 @@ package apiclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -223,5 +225,55 @@ func TestPlainHTTPToPublicAddressIsRefused(t *testing.T) {
 	}
 	if _, err := client.Do(req); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("Do() error = %v, want %q", err, want)
+	}
+}
+
+func TestRedirectsAreRefused(t *testing.T) {
+	var redirected atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected.Add(1)
+		io.WriteString(w, "{}")
+	}))
+	defer target.Close()
+	redirect := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			return
+		}
+		// 307 keeps the method and body, and the host stays the same.
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}
+
+	for name, server := range map[string]*httptest.Server{
+		"http":  httptest.NewServer(http.HandlerFunc(redirect)),
+		"https": httptest.NewTLSServer(http.HandlerFunc(redirect)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer server.Close()
+			client, err := New(server.URL, "secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Loopback addresses normalize to HTTP, so set the test URL directly.
+			client.baseURL = server.URL
+			client.client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+
+			const want = "refusing redirect to http://"
+			var response map[string]any
+			if err := client.Get(t.Context(), "version", &response); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("Get() error = %v, want %q", err, want)
+			}
+			if err := client.Post(t.Context(), "deploy", map[string]string{}, &response); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("Post() error = %v, want %q", err, want)
+			}
+			if name == "http" { // the stream transport does not trust the test certificate
+				err := client.Stream(t.Context(), "logs/app", func(string) bool { return true })
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("Stream() error = %v, want %q", err, want)
+				}
+			}
+		})
+	}
+	if got := redirected.Load(); got != 0 {
+		t.Errorf("%d requests followed the redirect", got)
 	}
 }
