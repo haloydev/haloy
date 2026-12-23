@@ -138,6 +138,10 @@ func addServerURL(url, token string, force bool) error {
 
 	ui.Success("Server %s added successfully", normalizedURL)
 	ui.Info("API token stored as: %s", tokenEnv)
+	if strings.HasPrefix(normalizedURL, "http://") {
+		ui.Warn("This server uses plain HTTP, so only the VPN protects your API token.")
+		ui.Warn("Make sure the VPN is connected before using it: without the VPN, another machine on your network could have the same address and receive the token.")
+	}
 
 	return nil
 }
