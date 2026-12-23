@@ -44,6 +44,7 @@ type APIServer struct {
 
 // SetProxyStatusFunc wires the haloy-proxy status lookup used by the version
 // endpoint. It is optional; when unset or failing, proxy fields are omitted.
+// Call it before serving: handlers read it without synchronization.
 func (s *APIServer) SetProxyStatusFunc(fn func(context.Context) (*proxywire.Status, error)) {
 	s.proxyStatus = fn
 }

@@ -112,6 +112,14 @@ func Run(debug bool) {
 	}
 	apiServer := api.NewServer(apiToken, db, logBroker, logLevel, tunnelPolicy)
 
+	// Connect to the haloy-proxy data plane. Snapshots are pushed over its
+	// control socket and persisted to disk, so the proxy keeps serving (and
+	// can restart) while haloyd is down or upgrading.
+	// The API server must be fully configured before its listeners start.
+	proxyClient := proxyclient.New(dataDir, logger)
+	proxyClient.Start(ctx)
+	apiServer.SetProxyStatusFunc(proxyClient.Status)
+
 	// The API is served on a loopback listener; the proxy forwards API-domain
 	// and localhost API traffic to it.
 	apiListenAddr := net.JoinHostPort(constants.HaloydAPIHost, constants.HaloydAPIPort)
@@ -131,13 +139,6 @@ func Run(debug bool) {
 	// requests with a spoofed Host header. The CLI on this server still reaches
 	// the API at http://localhost, which the proxy limits to loopback clients.
 	apiDomain := haloydConfig.PublicAPIDomain()
-
-	// Connect to the haloy-proxy data plane. Snapshots are pushed over its
-	// control socket and persisted to disk, so the proxy keeps serving (and
-	// can restart) while haloyd is down or upgrading.
-	proxyClient := proxyclient.New(dataDir, logger)
-	proxyClient.Start(ctx)
-	apiServer.SetProxyStatusFunc(proxyClient.Status)
 
 	if err := proxyClient.WaitReady(ctx, 30*time.Second); err != nil {
 		logger.Error("haloy-proxy is not responding; no traffic is being served. "+
