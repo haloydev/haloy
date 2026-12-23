@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestPostFileStreamsMultipartUpload(t *testing.T) {
@@ -197,5 +199,29 @@ func TestGetJSONAndPostJSON(t *testing.T) {
 	}
 	if gotPost.Greeting != "hi haloy" {
 		t.Fatalf("PostJSON() = %+v, want hi haloy", gotPost)
+	}
+}
+
+func TestPlainHTTPToPublicAddressIsRefused(t *testing.T) {
+	client, err := New("http://203.0.113.10:9922", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	const want = "refusing to send the API token over plain HTTP"
+	if err := client.Get(ctx, "version", nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Get() error = %v, want %q", err, want)
+	}
+	if err := client.Stream(ctx, "logs/app", func(string) bool { return true }); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Stream() error = %v, want %q", err, want)
+	}
+	req, err := client.NewRequest(ctx, "POST", "images/layers", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(req); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Do() error = %v, want %q", err, want)
 	}
 }

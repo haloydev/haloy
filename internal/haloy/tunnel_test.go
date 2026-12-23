@@ -301,3 +301,10 @@ func TestResolveTunnelPortsErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestDialTunnelRefusesPlainHTTPToPublicAddress(t *testing.T) {
+	_, err := dialTunnel(context.Background(), "203.0.113.10:9922", false, "secret", "postgres", "", "")
+	if err == nil || !strings.Contains(err.Error(), "refusing to send the API token over plain HTTP") {
+		t.Fatalf("dialTunnel() error = %v, want plain HTTP refusal", err)
+	}
+}

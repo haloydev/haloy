@@ -706,7 +706,15 @@ print_success() {
         # Unconfigured: show warning and setup instructions
         echo "  ${YELLOW}⚠${RESET} ${BOLD}Configuration Required${RESET}"
         echo ""
-        echo "  Your server needs a domain configured for remote access."
+        echo "  Choose how to reach the Haloy API:"
+        echo ""
+        echo "  ${BOLD}1. From this server${RESET}, by running the haloy CLI here:"
+        echo "    haloy server add localhost $API_TOKEN"
+        echo ""
+        echo "  ${BOLD}2. Over a VPN${RESET} such as Tailscale or WireGuard, without a public domain:"
+        echo "    https://haloy.dev/docs/private-api-access"
+        echo ""
+        echo "  ${BOLD}3. Over a public domain${RESET}"
         if [ -n "$PUBLIC_IP" ]; then
             echo "  First, point your domain's DNS A record to: ${BOLD}$PUBLIC_IP${RESET}"
             echo ""
@@ -728,7 +736,7 @@ print_success() {
         echo "  Or reinstall with configuration:"
         echo "    API_DOMAIN=... curl -fsSL https://sh.haloy.dev/install-haloyd.sh | sh"
         echo ""
-        echo "  Once configured, add this server on your local machine:"
+        echo "  Once the domain is configured, add this server on your local machine:"
         echo "    haloy server add YOUR_DOMAIN $API_TOKEN"
     else
         # Configured: show useful commands and next step

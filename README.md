@@ -80,6 +80,8 @@ After installation completes, copy the API token from the output and add the ser
 haloy server add haloy.yourserver.com <token>
 ```
 
+The API domain is optional. To reach the API over Tailscale or WireGuard, or to run `haloy` on the server itself, see [Private API Access](https://haloy.dev/docs/private-api-access).
+
 For detailed options, see the [Server Installation](https://haloy.dev/docs/server-installation) guide.
 
 ### 3. Create haloy.yaml

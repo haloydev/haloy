@@ -3,8 +3,11 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/haloydev/haloy/internal/constants"
@@ -20,7 +23,10 @@ type HaloydConfig struct {
 }
 
 type HaloydAPIConfig struct {
-	Domain                       string `json:"domain" yaml:"domain" toml:"domain"`
+	Domain string `json:"domain" yaml:"domain" toml:"domain"`
+	// Listen is an extra private IP address, such as a WireGuard address, to
+	// serve the API on over plain HTTP. The loopback listener is always active.
+	Listen                       string `json:"listen,omitempty" yaml:"listen,omitempty" toml:"listen,omitempty"`
 	MaxTunnels                   int    `json:"maxTunnels,omitempty" yaml:"max_tunnels,omitempty" toml:"max_tunnels,omitempty"`
 	MaxTunnelsPerClient          int    `json:"maxTunnelsPerClient,omitempty" yaml:"max_tunnels_per_client,omitempty" toml:"max_tunnels_per_client,omitempty"`
 	AllowHostNetworkPortOverride bool   `json:"allowHostNetworkPortOverride,omitempty" yaml:"allow_host_network_port_override,omitempty" toml:"allow_host_network_port_override,omitempty"`
@@ -86,7 +92,49 @@ func (c *HealthMonitorConfig) GetRise() int {
 	return c.Rise
 }
 
+// PublicAPIDomain returns the domain the API is served on through the proxy, or
+// "" when there is none. Localhost is not a public domain: on-server access
+// goes through the proxy's loopback-only HTTP route and needs no domain.
+func (mc *HaloydConfig) PublicAPIDomain() string {
+	if mc == nil {
+		return ""
+	}
+	domain := strings.TrimSpace(mc.API.Domain)
+	if domain == "" || helpers.IsLocalhost(strings.ToLower(domain)) {
+		return ""
+	}
+	return domain
+}
+
+// PrivateAPIAddr returns the host:port of the extra API listener, or "" when
+// api.listen is not set.
+func (mc *HaloydConfig) PrivateAPIAddr() string {
+	if mc == nil || mc.API.Listen == "" {
+		return ""
+	}
+	return net.JoinHostPort(mc.API.Listen, constants.HaloydAPIPort)
+}
+
+func validateAPIListen(listen string) error {
+	addr, err := netip.ParseAddr(listen)
+	if err != nil {
+		return fmt.Errorf("api.listen must be an IP address without a port (the port is always %s), got '%s'", constants.HaloydAPIPort, listen)
+	}
+	if addr.IsLoopback() {
+		return fmt.Errorf("api.listen cannot be a loopback address; haloyd always listens on %s", constants.HaloydAPIHost)
+	}
+	if addr.IsLinkLocalUnicast() || !helpers.IsPrivateAddr(addr) {
+		return fmt.Errorf("api.listen must be a private address, such as a VPN address, because the API is served there without TLS; got '%s'", listen)
+	}
+	return nil
+}
+
 func (mc *HaloydConfig) Validate() error {
+	if mc.API.Listen != "" {
+		if err := validateAPIListen(mc.API.Listen); err != nil {
+			return err
+		}
+	}
 	if mc.API.Domain != "" {
 		if err := helpers.IsValidDomain(mc.API.Domain); err != nil {
 			return fmt.Errorf("invalid domain format: %w", err)

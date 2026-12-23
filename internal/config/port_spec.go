@@ -24,7 +24,7 @@ var reservedHostPorts = map[int]string{
 	80:   "haloy-proxy (HTTP)",
 	443:  "haloy-proxy (HTTPS)",
 	8080: "haloyd's ACME challenge listener on 127.0.0.1",
-	9922: "haloyd's API on 127.0.0.1",
+	9922: "haloyd's API",
 }
 
 // ParsePortSpec parses a Docker-style port spec,

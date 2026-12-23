@@ -42,6 +42,17 @@ func ServerAddCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <url> <token>",
 		Short: "Add a new Haloy server",
+		Long: `Add a new Haloy server.
+
+The URL is a domain or IP address with an optional port. HTTPS is used unless the
+server is localhost or the URL starts with http://, which is only allowed for
+private addresses, such as a VPN.
+
+Use the same address as 'server' in haloy.yaml.`,
+		Example: `  haloy server add haloy.example.com <token>
+  haloy server add localhost <token>                      # haloyd on this machine
+  haloy server add my-server.tailnet.ts.net:8443 <token>  # Tailscale
+  haloy server add http://10.0.0.1:9922 <token>           # WireGuard`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 2 {
 				ui.Error("Error: You must provide a <url> and a <token> to add a server.\n")
@@ -76,8 +87,8 @@ func addServerURL(url, token string, force bool) error {
 		return fmt.Errorf("invalid URL: %w", err)
 	}
 
-	if err := helpers.IsValidDomain(normalizedURL); err != nil {
-		return fmt.Errorf("invalid domain: %w", err)
+	if err := helpers.ValidateServerAddress(normalizedURL); err != nil {
+		return fmt.Errorf("invalid server address: %w", err)
 	}
 
 	configDir, err := config.HaloyConfigDir()

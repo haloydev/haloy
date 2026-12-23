@@ -44,10 +44,7 @@ func NewWithTimeout(url, token string, timeout time.Duration) (*APIClient, error
 	cli := &APIClient{
 		client: &http.Client{
 			Transport: &http.Transport{
-				DialContext: (&net.Dialer{
-					Timeout:   30 * time.Second,
-					KeepAlive: 30 * time.Second,
-				}).DialContext,
+				DialContext:           newDialer(serverUrl).DialContext,
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: timeout,
 				ExpectContinueTimeout: 1 * time.Second,
@@ -60,6 +57,19 @@ func NewWithTimeout(url, token string, timeout time.Duration) (*APIClient, error
 	}
 
 	return cli, nil
+}
+
+// newDialer returns the dialer for requests to baseURL. Requests carry the API
+// token, so plain HTTP is limited to private addresses.
+func newDialer(baseURL string) *net.Dialer {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	if strings.HasPrefix(baseURL, "http://") {
+		dialer.Control = helpers.RequirePrivateAddr
+	}
+	return dialer
 }
 
 func (c *APIClient) setAuthHeader(req *http.Request) {
@@ -274,6 +284,7 @@ func (c *APIClient) PostFile(ctx context.Context, path, fieldName, filePath stri
 func (c *APIClient) Stream(ctx context.Context, path string, handler func(data string) bool) error {
 	// Create transport that forces HTTP/1.1 to avoid HTTP/2 stream cancellation
 	streamingTransport := &http.Transport{
+		DialContext:       newDialer(c.baseURL).DialContext,
 		ForceAttemptHTTP2: false, // Force HTTP/1.1
 		TLSNextProto:      make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 		IdleConnTimeout:   0,     // No idle timeout

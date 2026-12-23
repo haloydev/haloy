@@ -342,9 +342,9 @@ func (dm *DeploymentManager) GetCertificateDomains() ([]CertificatesDomain, erro
 	}
 
 	// We'll add the domain set in the haloyd config file if it exists.
-	if dm.haloydConfig != nil && dm.haloydConfig.API.Domain != "" {
+	if domain := dm.haloydConfig.PublicAPIDomain(); domain != "" {
 		apiDomain := CertificatesDomain{
-			Canonical: dm.haloydConfig.API.Domain,
+			Canonical: domain,
 			Aliases:   []string{},
 		}
 		certDomains = append(certDomains, apiDomain)

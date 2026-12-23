@@ -31,7 +31,8 @@ Checks performed:
   - Data directories have correct permissions
   - Docker daemon is accessible
   - Docker network exists
-  - API is responding (if service is running)`,
+  - API is responding (if service is running)
+  - API is responding on the private address (if api-listen is set)`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runVerify()
 		},
@@ -55,6 +56,9 @@ func runVerify() error {
 		checkDocker,
 		checkDockerNetwork,
 		checkAPIHealth,
+	}
+	if addr := configuredPrivateAPIAddr(); addr != "" {
+		checks = append(checks, func() checkResult { return checkPrivateAPIHealth(addr) })
 	}
 
 	passed := 0
@@ -365,6 +369,50 @@ func apiHealthCheckRequest() (*http.Client, *http.Request, error) {
 	}
 
 	return client, req, nil
+}
+
+// configuredPrivateAPIAddr returns "" on config errors too, because
+// checkConfigFiles already reports those.
+func configuredPrivateAPIAddr() string {
+	configDir, err := config.HaloydConfigDir()
+	if err != nil {
+		return ""
+	}
+	cfg, err := loadHaloydConfig(configDir)
+	if err != nil || cfg.Validate() != nil {
+		return ""
+	}
+	return cfg.PrivateAPIAddr()
+}
+
+func checkPrivateAPIHealth(addr string) checkResult {
+	const name = "Private API"
+	endpoint := "http://" + addr + "/health"
+
+	client := &http.Client{Timeout: apiHealthCheckTimeout}
+	resp, err := client.Get(endpoint)
+	if err != nil {
+		return checkResult{
+			name:    name,
+			passed:  false,
+			message: fmt.Sprintf("not responding (is the VPN interface up, and was haloyd restarted after setting api-listen?): %v", err),
+		}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return checkResult{
+			name:    name,
+			passed:  false,
+			message: fmt.Sprintf("unhealthy (status %d at %s)", resp.StatusCode, endpoint),
+		}
+	}
+
+	return checkResult{
+		name:    name,
+		passed:  true,
+		message: fmt.Sprintf("responding at %s", endpoint),
+	}
 }
 
 func configuredAPIDomain() (string, error) {

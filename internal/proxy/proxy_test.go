@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/haloydev/haloy/internal/proxywire"
 )
 
 func TestConfigFindRoute(t *testing.T) {
@@ -975,4 +977,48 @@ func BenchmarkProxyToBackend(b *testing.B) {
 			handler.ServeHTTP(&discardResponseWriter{header: http.Header{}}, r)
 		}
 	})
+}
+
+// Running the haloy CLI on the server against localhost must work with and
+// without an API domain, while remote clients cannot get to the API by sending
+// Host: localhost.
+func TestLocalhostAPIAccess(t *testing.T) {
+	apiBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "api")
+	}))
+	defer apiBackend.Close()
+	backendHost, backendPort, err := net.SplitHostPort(apiBackend.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, apiDomain := range []string{"", "api.example.com"} {
+		t.Run("api domain "+apiDomain, func(t *testing.T) {
+			cfg, err := ConfigFromSnapshot(&proxywire.Snapshot{
+				APIDomain:  apiDomain,
+				APIBackend: &proxywire.Backend{IP: backendHost, Port: backendPort},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := newTestProxy()
+			p.UpdateConfig(cfg)
+
+			r := httptest.NewRequest(http.MethodGet, "http://localhost/v1/version", nil)
+			r.RemoteAddr = "127.0.0.1:53422"
+			w := httptest.NewRecorder()
+			p.httpHandler().ServeHTTP(w, r)
+			if w.Code != http.StatusOK || w.Body.String() != "api" {
+				t.Errorf("on-server request: status = %d body = %q, want API response", w.Code, w.Body.String())
+			}
+
+			r = httptest.NewRequest(http.MethodGet, "https://localhost/v1/version", nil)
+			r.RemoteAddr = "203.0.113.9:44321"
+			w = httptest.NewRecorder()
+			p.httpsHandler().ServeHTTP(w, r)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("remote HTTPS request with Host localhost: status = %d, want %d", w.Code, http.StatusNotFound)
+			}
+		})
+	}
 }

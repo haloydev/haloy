@@ -228,3 +228,82 @@ func TestConfigSetAPIDomainReportsCleanupFailureAfterSaving(t *testing.T) {
 		t.Fatalf("API.Domain = %q, want new.example.com", loaded.API.Domain)
 	}
 }
+
+func TestConfigSetAPIDomainEmptyRemovesDomainAndCertificate(t *testing.T) {
+	configDir := t.TempDir()
+	dataDir := t.TempDir()
+	t.Setenv(constants.EnvVarConfigDir, configDir)
+	t.Setenv(constants.EnvVarDataDir, dataDir)
+	configPath := filepath.Join(configDir, constants.HaloydConfigFileName)
+
+	if err := config.SaveHaloydConfig(&config.HaloydConfig{API: config.HaloydAPIConfig{Domain: "api.example.com"}}, configPath); err != nil {
+		t.Fatal(err)
+	}
+	certPath := filepath.Join(dataDir, constants.CertStorageDir, "api.example.com.pem")
+	if err := os.MkdirAll(filepath.Dir(certPath), constants.ModeDirPrivate); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certPath, []byte("cert"), constants.ModeFileSecret); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := configSetCmd()
+	cmd.SetArgs([]string{"api-domain", ""})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config set error = %v", err)
+	}
+
+	loaded, err := config.LoadHaloydConfig(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.API.Domain != "" {
+		t.Errorf("API.Domain = %q, want empty", loaded.API.Domain)
+	}
+	if _, err := os.Stat(certPath); !os.IsNotExist(err) {
+		t.Errorf("certificate was not removed: %v", err)
+	}
+}
+
+func TestConfigSetAPIListen(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv(constants.EnvVarConfigDir, configDir)
+	configPath := filepath.Join(configDir, constants.HaloydConfigFileName)
+	if err := config.SaveHaloydConfig(&config.HaloydConfig{API: config.HaloydAPIConfig{Domain: "api.example.com"}}, configPath); err != nil {
+		t.Fatal(err)
+	}
+
+	set := func(value string) error {
+		cmd := configSetCmd()
+		cmd.SetArgs([]string{"api-listen", value})
+		return cmd.Execute()
+	}
+	check := func(want string) {
+		t.Helper()
+		loaded, err := config.LoadHaloydConfig(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.API.Listen != want || loaded.API.Domain != "api.example.com" {
+			t.Fatalf("API config = %+v, want listen %q and the domain preserved", loaded.API, want)
+		}
+	}
+
+	if err := set("10.0.0.1"); err != nil {
+		t.Fatalf("config set error = %v", err)
+	}
+	check("10.0.0.1")
+	if got := configuredPrivateAPIAddr(); got != "10.0.0.1:9922" {
+		t.Errorf("configuredPrivateAPIAddr() = %q, want 10.0.0.1:9922", got)
+	}
+
+	if err := set("0.0.0.0"); err == nil {
+		t.Error("config set accepted 0.0.0.0")
+	}
+	check("10.0.0.1")
+
+	if err := set(""); err != nil {
+		t.Fatalf("config set error = %v", err)
+	}
+	check("")
+}

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +46,8 @@ func configGetCmd() *cobra.Command {
 
 Available keys:
   api-token   - The API authentication token
-  api-domain  - The configured API domain`,
+  api-domain  - The configured API domain
+  api-listen  - The private IP address the API also listens on`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			key := args[0]
@@ -85,6 +87,20 @@ Available keys:
 					}
 				}
 
+			case "api-listen":
+				haloydConfig, err := loadHaloydConfig(configDir)
+				if err != nil {
+					return err
+				}
+				listen := haloydConfig.API.Listen
+				if raw {
+					fmt.Print(listen)
+				} else if listen == "" {
+					ui.Info("API listen address is not configured")
+				} else {
+					ui.Info("API listen address: %s", listen)
+				}
+
 			default:
 				return fmt.Errorf("unknown config key: %s", key)
 			}
@@ -106,6 +122,10 @@ func configSetCmd() *cobra.Command {
 
 Available keys:
   api-domain  - The domain for the haloyd API
+  api-listen  - A private IP address, such as a WireGuard address, to also serve
+                the API on. It is served over plain HTTP on port 9922.
+
+Set a key to "" to remove it.
 
 Note: After changing configuration, restart haloyd for changes to take effect.`,
 		Args: cobra.ExactArgs(2),
@@ -134,8 +154,27 @@ Note: After changing configuration, restart haloyd for changes to take effect.`,
 					return err
 				}
 
-				ui.Info("API domain set to: %s", value)
+				if value == "" {
+					ui.Info("API domain removed. The API is no longer served on a public domain")
+				} else {
+					ui.Info("API domain set to: %s", value)
+				}
 				postSaveErr = cleanupOldAPIDomainCertificate(oldDomain, value)
+
+			case "api-listen":
+				value = strings.TrimSpace(value)
+				haloydConfig.API.Listen = value
+
+				if err := saveHaloydConfig(configDir, haloydConfig); err != nil {
+					return err
+				}
+
+				if value == "" {
+					ui.Info("API listen address removed")
+				} else {
+					ui.Info("API listen address set to: %s", value)
+					ui.Info("Add this server to the haloy CLI with: haloy server add http://%s <token>", net.JoinHostPort(value, constants.HaloydAPIPort))
+				}
 
 			default:
 				return fmt.Errorf("unknown config key: %s", key)

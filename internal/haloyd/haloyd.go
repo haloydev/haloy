@@ -121,13 +121,16 @@ func Run(debug bool) {
 		}
 	}()
 
-	// Get API domain for proxy routing (default to localhost for local development).
-	// Seed the proxy with this before the initial deployment discovery so the
-	// control plane stays reachable even if discovery or certificate renewal fails.
-	apiDomain := "localhost"
-	if haloydConfig != nil && haloydConfig.API.Domain != "" {
-		apiDomain = haloydConfig.API.Domain
+	// Optionally serve the API on a private address too, such as a VPN address.
+	if addr := haloydConfig.PrivateAPIAddr(); addr != "" {
+		go servePrivateAPI(ctx, apiServer.Serve, addr, privateAPIRetryDelay, logger)
 	}
+
+	// Get API domain for proxy routing. Without one the proxy must not route any
+	// host to the API over HTTPS: a "localhost" domain here would match remote
+	// requests with a spoofed Host header. The CLI on this server still reaches
+	// the API at http://localhost, which the proxy limits to loopback clients.
+	apiDomain := haloydConfig.PublicAPIDomain()
 
 	// Connect to the haloy-proxy data plane. Snapshots are pushed over its
 	// control socket and persisted to disk, so the proxy keeps serving (and
@@ -144,7 +147,7 @@ func Run(debug bool) {
 			"error", err)
 	}
 
-	// Seed the proxy with an API-domain-only snapshot before the initial
+	// Seed the proxy with a snapshot without app routes before the initial
 	// deployment discovery so the control plane stays reachable even if
 	// discovery or certificate renewal fails.
 	initialSnapshot, _ := buildSnapshot(nil, nil, apiDomain, nil)

@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/haloydev/haloy/internal/apitypes"
@@ -31,7 +31,6 @@ type APIServer struct {
 	tunnelTracker             *connectionTracker
 	tunnelResolver            tunnelTargetResolver
 	tunnelDialer              tunnelDialer
-	serverMu                  sync.Mutex
 	httpServer                *http.Server
 	uploadDiskSpaceCheck      func(context.Context, int64) error
 	layerUploadDiskSpaceCheck func(context.Context, int64) error
@@ -66,6 +65,11 @@ func NewServer(apiToken string, db *storage.DB, logBroker logging.StreamPublishe
 		tunnelPolicy:     policy,
 		tunnelCapacity:   newTunnelCapacity(policy),
 		tunnelTracker:    newConnectionTracker(),
+	}
+	s.httpServer = &http.Server{
+		Handler:           s.router,
+		ReadHeaderTimeout: 5 * time.Second,  // Prevent Slowloris
+		IdleTimeout:       60 * time.Second, // Keep-alive connections
 	}
 	s.tunnelResolver = s.resolveTunnelTarget
 	s.tunnelDialer = defaultTunnelDialer
@@ -114,30 +118,26 @@ func (s *APIServer) applyServerRegistryAuth(targetConfig *config.TargetConfig) e
 }
 
 func (s *APIServer) ListenAndServe(addr string) error {
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           s.router,
-		ReadHeaderTimeout: 5 * time.Second,  // Prevent Slowloris
-		IdleTimeout:       60 * time.Second, // Keep-alive connections
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
 	}
-
-	s.serverMu.Lock()
-	s.httpServer = srv
-	s.serverMu.Unlock()
-
-	return srv.ListenAndServe()
+	return s.Serve(listener)
 }
 
-// Shutdown stops accepting API requests and drains active hijacked tunnels.
+// Serve serves the API on listener until Shutdown is called, then returns
+// http.ErrServerClosed. It can be called concurrently with several listeners.
+func (s *APIServer) Serve(listener net.Listener) error {
+	return s.httpServer.Serve(listener)
+}
+
+// Shutdown stops accepting API requests on every listener and drains active hijacked tunnels.
 // Tunnels still open when ctx expires are force-closed.
 func (s *APIServer) Shutdown(ctx context.Context) error {
 	var errs []error
 
-	s.serverMu.Lock()
-	srv := s.httpServer
-	s.serverMu.Unlock()
-	if srv != nil {
-		if err := srv.Shutdown(ctx); err != nil {
+	if s.httpServer != nil {
+		if err := s.httpServer.Shutdown(ctx); err != nil {
 			errs = append(errs, err)
 		}
 	}

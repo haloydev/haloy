@@ -164,11 +164,13 @@ func runTunnel(ctx context.Context, targetConfig *config.TargetConfig, localPort
 	if err != nil {
 		return fmt.Errorf("invalid server URL: %w", err)
 	}
+	serverURL, err := url.Parse(helpers.BuildServerURL(normalizedURL))
+	if err != nil {
+		return fmt.Errorf("invalid server URL: %w", err)
+	}
+	useTLS := serverURL.Scheme == "https"
 
-	// Determine TLS based on localhost check (same logic as BuildServerURL)
-	useTLS := !helpers.IsLocalhost(normalizedURL)
-
-	host, err := tunnelServerAddress(normalizedURL, useTLS)
+	host, err := tunnelServerAddress(serverURL.Host, useTLS)
 	if err != nil {
 		return fmt.Errorf("invalid server address: %w", err)
 	}
@@ -328,6 +330,7 @@ func dialTunnel(ctx context.Context, host string, useTLS bool, token, appName, r
 		}
 		conn, err = tlsDialer.DialContext(dialCtx, "tcp", host)
 	} else {
+		dialer.Control = helpers.RequirePrivateAddr
 		conn, err = dialer.DialContext(dialCtx, "tcp", host)
 	}
 	if err != nil {
