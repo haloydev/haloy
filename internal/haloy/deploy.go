@@ -91,6 +91,7 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 			for _, targetName := range slices.Sorted(maps.Keys(rawTargets)) {
 				warnPublicPorts(rawTargets[targetName], rawDeployConfig.Format)
 			}
+			warnClientCAExpiry(resolvedTargets)
 
 			policies, err := domainPolicies(resolvedTargets, allow)
 			if err != nil {

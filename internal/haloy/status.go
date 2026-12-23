@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/haloydev/haloy/internal/apiclient"
@@ -110,7 +111,13 @@ func getAppStatus(ctx context.Context, targetConfig *config.TargetConfig, target
 		fmt.Sprintf("Domain(s): %s", strings.Join(canonicalDomains, ", ")),
 	}
 
+	formattedOutput = append(formattedOutput, clientCASummary(response.Domains)...)
+
 	ui.Section(fmt.Sprintf("Status for %s", appName), formattedOutput)
+	pui := &ui.PrefixedUI{Prefix: prefix}
+	for _, warning := range clientCAExpiryWarnings(response.Domains, time.Now()) {
+		pui.Warn("%s", warning)
+	}
 
 	return nil
 }

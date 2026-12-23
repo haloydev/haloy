@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/haloydev/haloy/internal/apiclient"
 	"github.com/haloydev/haloy/internal/apitypes"
@@ -104,6 +106,14 @@ Use 'haloy rollback-targets' to list available deployment IDs.`,
 			policies, err := domainPolicies(resolved, allow)
 			if err != nil {
 				return err
+			}
+			warnClientCAExpiry(resolved)
+			for _, targetName := range slices.Sorted(maps.Keys(resolved)) {
+				prefix := ""
+				if len(targets) > 1 {
+					prefix = targetName
+				}
+				warnClientCAChanges(ctx, clients[targetName], targets[targetName].Name, resolved[targetName], prefix)
 			}
 			g, ctx := errgroup.WithContext(ctx)
 			for _, targetNames := range configloader.TargetsByServer(targets) {

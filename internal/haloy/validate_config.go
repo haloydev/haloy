@@ -103,6 +103,8 @@ func ValidateDeployConfigCmd(configPath *string) *cobra.Command {
 				return errors.New("validation failed")
 			}
 
+			warnClientCAExpiry(resolvedTargets)
+
 			if showResolvedConfigFlag {
 				for _, resolvedTarget := range resolvedTargets {
 					if err := displayResolvedConfig(resolvedTarget); err != nil {
