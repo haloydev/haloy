@@ -40,7 +40,8 @@ const (
 	//      lower-overhead request logging, and larger per-host idle pools.
 	//   4: per-domain client certificates and authenticated visitor addresses.
 	//   5: validate WebSocket upgrades on public routes before tunneling.
-	//   6: fix truncated responses to requests with a body.
+	//   6: fix truncated responses to requests with a body, and time out
+	//      stalled uploads.
 	ProxyGeneration = 6
 
 	// LegacyProxyGeneration is assigned to split-proxy builds released before

@@ -148,6 +148,7 @@ type proxyAttemptWriter struct {
 	w         http.ResponseWriter
 	proxy     *Proxy
 	req       *http.Request
+	body      *proxiedBody
 	startTime time.Time
 	canRetry  bool
 	retryErr  error
@@ -162,6 +163,11 @@ func (pw *proxyAttemptWriter) WriteHeader(statusCode int) {
 	if statusCode >= 200 && !pw.logged {
 		pw.logged = true
 		pw.proxy.logRequest(pw.req, statusCode, time.Since(pw.startTime))
+	}
+	// HTTP/2 clients may keep a request stream open while they read the
+	// response, so an idle body is no longer a stalled upload.
+	if statusCode >= 200 && pw.body != nil && pw.req.ProtoMajor >= 2 {
+		pw.body.disableTimeout()
 	}
 	pw.w.WriteHeader(statusCode)
 }
@@ -217,6 +223,9 @@ type Proxy struct {
 
 	// attemptWriterPool reuses per-request ResponseWriter wrappers.
 	attemptWriterPool sync.Pool
+
+	// bodyIdleTimeout is requestBodyIdleTimeout, except in tests.
+	bodyIdleTimeout time.Duration
 
 	// For graceful shutdown
 	shutdownMu sync.Mutex
@@ -282,13 +291,14 @@ func newBackendTransport(responseHeaderTimeout time.Duration) *http.Transport {
 // New creates a new Proxy instance.
 func New(logger *slog.Logger, certLoader CertLoader) *Proxy {
 	p := &Proxy{
-		logger:       logger,
-		certLoader:   certLoader,
-		fatalCh:      make(chan error, 2),
-		transport:    newBackendTransport(appResponseHeaderTimeout),
-		apiTransport: newBackendTransport(apiResponseHeaderTimeout),
-		bufferPool:   newBufferPool(),
-		hijackConns:  make(map[net.Conn]struct{}),
+		logger:          logger,
+		certLoader:      certLoader,
+		fatalCh:         make(chan error, 2),
+		transport:       newBackendTransport(appResponseHeaderTimeout),
+		apiTransport:    newBackendTransport(apiResponseHeaderTimeout),
+		bufferPool:      newBufferPool(),
+		hijackConns:     make(map[net.Conn]struct{}),
+		bodyIdleTimeout: requestBodyIdleTimeout,
 		attemptWriterPool: sync.Pool{
 			New: func() any {
 				return &proxyAttemptWriter{}
@@ -357,6 +367,10 @@ func (p *Proxy) newAppBackendProxy(backend Backend, cloudflare bool) compiledBac
 			FlushInterval: -1,
 			ErrorHandler: func(w http.ResponseWriter, outReq *http.Request, err error) {
 				if pw, ok := w.(*proxyAttemptWriter); ok {
+					if pw.body.didTimeOut() {
+						p.serveBodyTimeout(pw)
+						return
+					}
 					if pw.canRetry && isDialError(err) && pw.req.Context().Err() == nil {
 						pw.retryErr = err
 						return
@@ -402,6 +416,10 @@ func (p *Proxy) newAPIBackendProxy(backend Backend) *compiledBackend {
 			FlushInterval: -1,
 			ErrorHandler: func(w http.ResponseWriter, outReq *http.Request, err error) {
 				if pw, ok := w.(*proxyAttemptWriter); ok {
+					if pw.body.didTimeOut() {
+						p.serveBodyTimeout(pw)
+						return
+					}
 					p.logger.Error("API proxy error",
 						"host", pw.req.Host,
 						"path", pw.req.URL.Path,
@@ -631,6 +649,8 @@ func (p *Proxy) untrackHijacked(conns ...net.Conn) {
 // For known routes, it redirects directly to the canonical domain.
 func (p *Proxy) httpHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.limitUnproxiedBody(w, r)
+
 		// Allow ACME challenges through
 		if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
 			p.handleACMEChallenge(w, r)
@@ -677,6 +697,7 @@ func (p *Proxy) httpHandler() http.Handler {
 func (p *Proxy) httpsHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		startTime := time.Now()
+		p.limitUnproxiedBody(w, r)
 
 		host := extractHost(r.Host)
 		cc := p.compiled.Load()
@@ -763,6 +784,7 @@ func (p *Proxy) putAttemptWriter(pw *proxyAttemptWriter) {
 	pw.w = nil
 	pw.proxy = nil
 	pw.req = nil
+	pw.body = nil
 	pw.retryErr = nil
 	p.attemptWriterPool.Put(pw)
 }
@@ -780,7 +802,7 @@ func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Ro
 }
 
 func (p *Proxy) proxyToCompiledBackend(w http.ResponseWriter, r *http.Request, cr *compiledRoute, startTime time.Time) {
-	r = withStickyEOF(r)
+	r, body := p.newProxiedBody(w, r)
 
 	route := cr.route
 	backends := cr.backends
@@ -799,6 +821,7 @@ func (p *Proxy) proxyToCompiledBackend(w http.ResponseWriter, r *http.Request, c
 	}
 
 	pw := p.getAttemptWriter(w, r, startTime, maxAttempts > 1)
+	pw.body = body
 	defer p.putAttemptWriter(pw)
 
 	// Other requests can advance the round-robin counter between attempts.
@@ -836,7 +859,7 @@ func (p *Proxy) proxyToCompiledAPIBackend(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	r = withStickyEOF(r)
+	r, body := p.newProxiedBody(w, r)
 
 	targetWriter := w
 	if requestIsTCPUpgrade(r) {
@@ -844,6 +867,7 @@ func (p *Proxy) proxyToCompiledAPIBackend(w http.ResponseWriter, r *http.Request
 	}
 
 	pw := p.getAttemptWriter(targetWriter, r, startTime, false)
+	pw.body = body
 	defer p.putAttemptWriter(pw)
 
 	cb.proxy.ServeHTTP(pw, r)
@@ -859,6 +883,13 @@ func isDialError(err error) bool {
 // handleACMEChallenge forwards ACME challenges to the certificate manager's HTTP-01 server.
 func (p *Proxy) handleACMEChallenge(w http.ResponseWriter, r *http.Request) {
 	p.acmeProxy.ServeHTTP(w, r)
+}
+
+// serveBodyTimeout answers a request whose client stopped sending its body.
+func (p *Proxy) serveBodyTimeout(pw *proxyAttemptWriter) {
+	pw.logged = true
+	p.logRequest(pw.req, http.StatusRequestTimeout, time.Since(pw.startTime))
+	p.serveErrorPage(pw.w, http.StatusRequestTimeout, "Request body timed out")
 }
 
 // serveErrorPage serves a simple error page.

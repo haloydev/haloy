@@ -160,7 +160,7 @@ func runSlowBody(ctx context.Context, e *env, o options) error {
 		}
 		return nil
 	})
-	fmt.Printf("   %d of %d stalled uploads still held open (there is no body read timeout)\n", open.Load(), o.slow)
+	fmt.Printf("   %d of %d stalled uploads still held open (the proxy drops them after 60s without data)\n", open.Load(), o.slow)
 	closeAll(conns)
 	return errors.Join(probeErr, e.checkReleased(ctx, before))
 }
