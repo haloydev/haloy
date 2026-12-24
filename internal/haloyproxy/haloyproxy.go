@@ -24,9 +24,15 @@ import (
 
 const shutdownTimeout = 30 * time.Second
 
-// Run starts the proxy daemon and blocks until it receives SIGINT/SIGTERM or
-// a listener fails.
+// Run starts the proxy daemon on ports 80 and 443 and blocks until it receives
+// SIGINT/SIGTERM or a listener fails.
 func Run(debug bool) error {
+	return RunOn(debug, ":80", ":443")
+}
+
+// RunOn is Run with explicit listen addresses, so tools/stress can exercise
+// the real daemon on unprivileged ports.
+func RunOn(debug bool, httpAddr, httpsAddr string) error {
 	logLevel := slog.LevelInfo
 	if debug {
 		logLevel = slog.LevelDebug
@@ -75,10 +81,10 @@ func Run(debug bool) error {
 			"age", time.Since(snap.GeneratedAt).Round(time.Second).String())
 	}
 
-	if err := proxyServer.Start(":80", ":443"); err != nil {
+	if err := proxyServer.Start(httpAddr, httpsAddr); err != nil {
 		return fmt.Errorf("start proxy: %w", err)
 	}
-	logger.Info("Proxy started", "http", ":80", "https", ":443")
+	logger.Info("Proxy started", "http", httpAddr, "https", httpsAddr)
 
 	socketPath := filepath.Join(proxyDir, constants.ProxySocketFileName)
 	if err := control.Start(socketPath); err != nil {

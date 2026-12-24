@@ -19,6 +19,11 @@ tasks:
     cmds:
       - go test -v ./...
 
+  stress:
+    desc: Stress test the proxy locally (e.g. task stress -- -run ramp)
+    cmds:
+      - go run ./tools/stress {{.CLI_ARGS}}
+
   lint:
     desc: Run linting
     cmds:

@@ -24,6 +24,7 @@ haloyd pushes routing snapshots to haloy-proxy over a unix socket (`internal/pro
 
 - `task fmt` - format code
 - `task test` - run tests
+- `task stress` - stress test the proxy on local ports (about a minute). Pass flags after `--`, e.g. `task stress -- -run churn`
 - `task lint` - run linter
 - `task vuln` - scan Go code and dependencies for known vulnerabilities
 - `task ci-test` - run all CI checks locally (formatting, linting, tests). Run this before pushing.
