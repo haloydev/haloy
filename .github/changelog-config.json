@@ -1,55 +1,54 @@
 {
   "categories": [
     {
+      "title": "## ⚠️ Breaking Changes",
+      "labels": ["breaking", "breaking-change"],
+      "consume": true
+    },
+    {
       "title": "## Features",
       "labels": ["feature", "feat"]
     },
     {
       "title": "## Fixes",
-      "labels": ["fix", "bug"]
+      "labels": ["fix", "bug", "security"]
+    },
+    {
+      "title": "## Performance",
+      "labels": ["perf"]
     },
     {
       "title": "## Documentation",
-      "labels": ["documentation", "docs"]
+      "labels": ["documentation", "docs", "doc"]
     },
     {
       "title": "## Maintenance",
-      "labels": ["chore", "dependencies"]
+      "labels": ["chore", "dependencies", "refactor", "test", "ci", "build", "style"]
     },
     {
-      "title": "## ⚠️ Breaking Changes",
-      "labels": ["breaking", "breaking-change"]
+      "title": "## Other Changes",
+      "labels": []
     }
   ],
   "template": "#{{CHANGELOG}}\n\n**Full Changelog**: https://github.com/${{OWNER}}/${{REPO}}/compare/${{FROM_TAG}}...${{TO_TAG}}",
-  "pr_template": "- #{{TITLE}} (#{{NUMBER}})",
+  "pr_template": "- #{{TITLE}} (##{{NUMBER}})",
+  "commit_template": "- #{{TITLE}} (#{{MERGE_SHA}})",
   "empty_template": "No changes in this release",
   "label_extractor": [
     {
-      "pattern": "^(feat|feature)(\\(.+\\))?:",
-      "target": "feature"
+      "pattern": "^(\\w+)(\\([^)]*\\))?!?:[\\s\\S]*$",
+      "on_property": "title",
+      "target": "$1"
     },
     {
-      "pattern": "^fix(\\(.+\\))?:",
-      "target": "fix"
+      "pattern": "^\\w+(\\([^)]*\\))?!:[\\s\\S]*$",
+      "on_property": "title",
+      "target": "breaking"
     },
     {
-      "pattern": "^docs?(\\(.+\\))?:",
-      "target": "documentation"
-    },
-    {
-      "pattern": "^chore(\\(.+\\))?:",
-      "target": "chore"
-    },
-    {
-      "pattern": "!:",
-      "target": "breaking",
-      "on_property": "title"
-    },
-    {
-      "pattern": "BREAKING CHANGE",
-      "target": "breaking",
-      "on_property": "body"
+      "pattern": "^[\\s\\S]*BREAKING[ -]CHANGE:[\\s\\S]*$",
+      "on_property": "body",
+      "target": "breaking"
     }
   ]
 }
