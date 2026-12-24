@@ -780,6 +780,8 @@ func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Ro
 }
 
 func (p *Proxy) proxyToCompiledBackend(w http.ResponseWriter, r *http.Request, cr *compiledRoute, startTime time.Time) {
+	r = withStickyEOF(r)
+
 	route := cr.route
 	backends := cr.backends
 	maxAttempts := 1
@@ -833,6 +835,8 @@ func (p *Proxy) proxyToCompiledAPIBackend(w http.ResponseWriter, r *http.Request
 		p.serveErrorPage(w, http.StatusServiceUnavailable, "Control plane unavailable")
 		return
 	}
+
+	r = withStickyEOF(r)
 
 	targetWriter := w
 	if requestIsTCPUpgrade(r) {
