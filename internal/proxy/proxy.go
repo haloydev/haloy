@@ -507,7 +507,7 @@ func (p *Proxy) Start(httpAddr, httpsAddr string) error {
 		TLSConfig:         p.newTLSConfig(nil),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
-		ErrorLog:          log.New(io.Discard, "", 0),
+		ErrorLog:          log.New(&serverErrorWriter{logger: p.logger}, "", 0),
 	}
 
 	go func() {
