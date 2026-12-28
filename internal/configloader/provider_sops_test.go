@@ -255,6 +255,82 @@ func TestFetchFromSOPS_UsesResolvedFilePathFromConfig(t *testing.T) {
 	}
 }
 
+func TestSOPSKeyCommandFailure(t *testing.T) {
+	const command = `op read "op://Private Vault/item/field"`
+	for _, tt := range []struct {
+		name, command, detail, want string
+		want1Password               bool
+	}{
+		{
+			name:    "wrapped 1Password failure",
+			command: command,
+			detail: `incorrect identity for recipient block. Errors while loading age
+      | identities: failed to execute command op read "op://Private
+      | Vault/item/field": exit status 1`,
+			want:          "op whoami",
+			want1Password: true,
+		},
+		{
+			name:          "missing CLI",
+			command:       command,
+			detail:        "failed to execute command " + command + ": executable file not found in $PATH",
+			want:          "PATH",
+			want1Password: true,
+		},
+		{
+			name:    "unrecognized error echoing a key command",
+			command: command,
+			detail:  "unexpected failure running " + command,
+			want:    "key command",
+		},
+		{
+			name:    "malformed command",
+			command: "op read 'private-token",
+			detail:  "failed to parse command op read 'private-token: EOF",
+			want:    "syntax",
+		},
+		{
+			name:    "other key helper",
+			command: "op-wrapper --token private-token",
+			detail:  "failed to execute\n      | command op-wrapper --token private-token: exit status 1",
+			want:    "key command",
+		},
+		{
+			name:    "unrelated decrypt failure",
+			command: command,
+			detail:  "identity did not match any of the recipients",
+			want:    "identity did not match",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SOPS_AGE_KEY_CMD", tt.command)
+			t.Setenv("SOPS_AGE_SSH_PRIVATE_KEY_CMD", "")
+			withSOPSProviderTestDoubles(t, nil, errors.New("command 'sops' failed: "+tt.detail))
+			_, err := ResolveValueSource(t.Context(), &config.ValueSource{
+				From: &config.SourceReference{Secret: "sops:production:token"},
+			}, &config.SecretProviders{
+				SOPS: map[string]config.SOPSSourceConfig{"production": {File: "secrets.yaml"}},
+			}, "yaml", writeResolveValueSourceTestConfig(t))
+			if err == nil {
+				t.Fatal("expected resolution to fail")
+			}
+			for _, want := range []string{"production", "secrets.yaml", tt.want} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("missing %q in %v", want, err)
+				}
+			}
+			for _, forbidden := range []string{"op://", "item/field", "private-token", "grouped sources"} {
+				if strings.Contains(err.Error(), forbidden) {
+					t.Errorf("unexpected %q in %v", forbidden, err)
+				}
+			}
+			if strings.Contains(err.Error(), "1Password") != tt.want1Password {
+				t.Errorf("misclassified key lookup: %v", err)
+			}
+		})
+	}
+}
+
 func withSOPSProviderTestDoubles(t *testing.T, decrypted []byte, decryptErr error) {
 	t.Helper()
 

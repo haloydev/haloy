@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/haloydev/haloy/internal/cmdexec"
 	"github.com/haloydev/haloy/internal/config"
@@ -19,7 +21,14 @@ import (
 var sopsDecryptFileFn = defaultSOPSDecryptFile
 
 func defaultSOPSDecryptFile(ctx context.Context, filePath, format string) ([]byte, error) {
-	output, err := cmdexec.RunCLICommand(ctx, "sops", "decrypt", "--output-type", format, filePath)
+	var opts cmdexec.CLICommandOptions
+	for _, command := range sopsAgeKeyCommands() {
+		if isOnePasswordCommand(command) {
+			opts.WaitMessage = onePasswordWaitMessage
+			break
+		}
+	}
+	output, err := cmdexec.RunCLICommandWithOptions(ctx, opts, "sops", "decrypt", "--output-type", format, filePath)
 	if err != nil {
 		return nil, err
 	}
@@ -40,6 +49,9 @@ func fetchFromSOPS(ctx context.Context, cfg config.SOPSSourceConfig) (map[string
 
 	plaintext, err := sopsDecryptFileFn(ctx, resolvedPath, format)
 	if err != nil {
+		if hint := sopsKeyCommandHint(err); hint != "" {
+			return nil, fmt.Errorf("SOPS could not decrypt %s.\n%s", filepath.Base(resolvedPath), hint)
+		}
 		return nil, formatSOPSError("decrypt", cfg.File, err)
 	}
 
@@ -49,6 +61,50 @@ func fetchFromSOPS(ctx context.Context, cfg config.SOPSSourceConfig) (map[string
 	}
 
 	return values, nil
+}
+
+func sopsAgeKeyCommands() []string {
+	return []string{os.Getenv("SOPS_AGE_KEY_CMD"), os.Getenv("SOPS_AGE_SSH_PRIVATE_KEY_CMD")}
+}
+
+func isOnePasswordCommand(command string) bool {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return false
+	}
+	name := filepath.Base(strings.Trim(strings.TrimSuffix(fields[0], ":"), `"'`))
+	return name == "op" || strings.EqualFold(name, "op.exe")
+}
+
+// SOPS wraps diagnostics across lines prefixed with "|" and echoes entire
+// commands, which can include credentials. Never wrap the original error here.
+func sopsKeyCommandHint(err error) string {
+	normalize := func(s string) string {
+		return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
+			return r == '|' || unicode.IsSpace(r)
+		}), " ")
+	}
+	detail := normalize(err.Error())
+	if strings.Contains(detail, "failed to parse command ") {
+		return "Check the syntax of the SOPS age key command."
+	}
+	if _, command, ok := strings.Cut(detail, "failed to execute command "); ok {
+		if isOnePasswordCommand(command) {
+			if strings.Contains(command, "executable file not found") {
+				return "SOPS could not find the 1Password CLI. Check that 'op' is installed and in your PATH."
+			}
+			return "SOPS could not retrieve the age key from 1Password.\n" +
+				"Unlock 1Password and approve the prompt when you retry.\n" +
+				"If this persists, restart 1Password and run 'op whoami'."
+		}
+		return "SOPS could not run the key command. Check the command and its permissions."
+	}
+	for _, command := range sopsAgeKeyCommands() {
+		if cmd := normalize(command); strings.Contains(cmd, " ") && strings.Contains(detail, cmd) {
+			return "Check the configured SOPS age key command."
+		}
+	}
+	return ""
 }
 
 func formatSOPSError(stage, path string, cause error) error {

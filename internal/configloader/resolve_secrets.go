@@ -73,7 +73,7 @@ func resolveValueSources(ctx context.Context, sources []*config.ValueSource, pro
 
 	fetchedDataCache, err := fetchGroupedSources(ctx, groupedSources)
 	if err != nil {
-		return fmt.Errorf("failed to fetch grouped sources: %w", err)
+		return err
 	}
 
 	if err := extractValues(sources, fetchedDataCache); err != nil {
@@ -248,7 +248,7 @@ func fetchGroupedSources(ctx context.Context, groups map[groupKey]fetchGroup) (m
 		}
 
 		if err != nil {
-			return nil, fmt.Errorf("failed to fetch secrets for source '%s': %w", group.sourceName, err)
+			return nil, fmt.Errorf("source '%s': %w", group.sourceName, err)
 		}
 		cache[key] = fetchedSecrets
 	}
