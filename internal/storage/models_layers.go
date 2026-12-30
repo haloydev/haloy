@@ -84,10 +84,12 @@ func (db *DB) HasLayer(digest string) (bool, error) {
 	return count > 0, nil
 }
 
-// HasLayers checks multiple digests and returns which exist and which are missing
-func (db *DB) HasLayers(digests []string) (missing, exists []string, err error) {
+// LayerSizes returns the recorded size of each digest that has a layer record.
+// Digests without a record are absent from the result.
+func (db *DB) LayerSizes(digests []string) (map[string]int64, error) {
+	sizes := make(map[string]int64, len(digests))
 	if len(digests) == 0 {
-		return nil, nil, nil
+		return sizes, nil
 	}
 
 	placeholders := strings.Repeat("?,", len(digests)-1) + "?"
@@ -96,32 +98,24 @@ func (db *DB) HasLayers(digests []string) (missing, exists []string, err error) 
 		args[i] = digest
 	}
 
-	rows, err := db.Query(`SELECT digest FROM layers WHERE digest IN (`+placeholders+`)`, args...)
+	rows, err := db.Query(`SELECT digest, size FROM layers WHERE digest IN (`+placeholders+`)`, args...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to check layers: %w", err)
+		return nil, fmt.Errorf("failed to check layers: %w", err)
 	}
 	defer rows.Close()
 
-	found := make(map[string]struct{}, len(digests))
 	for rows.Next() {
 		var digest string
-		if err := rows.Scan(&digest); err != nil {
-			return nil, nil, fmt.Errorf("failed to scan layer digest: %w", err)
+		var size int64
+		if err := rows.Scan(&digest, &size); err != nil {
+			return nil, fmt.Errorf("failed to scan layer: %w", err)
 		}
-		found[digest] = struct{}{}
+		sizes[digest] = size
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("failed to check layers: %w", err)
+		return nil, fmt.Errorf("failed to check layers: %w", err)
 	}
-
-	for _, digest := range digests {
-		if _, ok := found[digest]; ok {
-			exists = append(exists, digest)
-		} else {
-			missing = append(missing, digest)
-		}
-	}
-	return missing, exists, nil
+	return sizes, nil
 }
 
 // TouchLayer updates the last_used_at timestamp

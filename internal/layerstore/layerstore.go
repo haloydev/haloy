@@ -56,9 +56,37 @@ func New(db *storage.DB) (*LayerStore, error) {
 	}, nil
 }
 
-// HasLayers checks multiple digests and returns which exist and which are missing
+// HasLayers checks multiple digests and returns which exist and which are missing.
+// A layer whose file is gone or has the wrong size counts as missing, so clients
+// upload it again and replace the damaged copy.
 func (s *LayerStore) HasLayers(digests []string) (missing, exists []string, err error) {
-	return s.db.HasLayers(digests)
+	sizes, err := s.db.LayerSizes(digests)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	root, err := os.OpenRoot(s.basePath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to open layers directory: %w", err)
+	}
+	defer root.Close()
+
+	for _, digest := range digests {
+		size, recorded := sizes[digest]
+		if recorded && layerFileIntact(root, digest, size) {
+			exists = append(exists, digest)
+		} else {
+			missing = append(missing, digest)
+		}
+	}
+	return missing, exists, nil
+}
+
+// layerFileIntact reports whether the stored file for digest is a regular file
+// of the recorded size. It does not read the content.
+func layerFileIntact(root *os.Root, digest string, size int64) bool {
+	info, err := root.Stat(filepath.Join(strings.TrimPrefix(digest, "sha256:"), "layer.tar"))
+	return err == nil && info.Mode().IsRegular() && info.Size() == size
 }
 
 // StoreLayer saves a layer from a reader and verifies its digest
@@ -100,13 +128,13 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 		return 0, fmt.Errorf("failed to write layer: %w", err)
 	}
 
-	if err := tempFile.Close(); err != nil {
-		return 0, fmt.Errorf("failed to close temporary file: %w", err)
-	}
-
 	actualHash := hex.EncodeToString(hasher.Sum(nil))
 	if actualHash != expectedHash {
 		return 0, fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expectedHash, actualHash)
+	}
+
+	if err := tempFile.Close(); err != nil {
+		return 0, fmt.Errorf("failed to close temporary file: %w", err)
 	}
 
 	if err := root.Rename(tempRel, layerRel); err != nil {
@@ -172,6 +200,8 @@ func (s *LayerStore) DeleteLayer(digest string) error {
 
 	hash := strings.TrimPrefix(digest, "sha256:")
 
+	// Remove the files first: if either step fails, the remaining record lets the
+	// next prune retry, and HasLayers reports the layer as missing meanwhile.
 	if err := root.RemoveAll(hash); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove layer directory: %w", err)
 	}

@@ -114,6 +114,51 @@ func TestStoreLayerRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDamagedLayerIsReportedMissingAndRecovers(t *testing.T) {
+	const content = "layer content"
+	digest := digestFor([]byte(content))
+
+	tests := map[string]func(path string) error{
+		"file deleted":   os.Remove,
+		"file truncated": func(path string) error { return os.Truncate(path, 0) },
+		"dir deleted":    func(path string) error { return os.RemoveAll(filepath.Dir(path)) },
+	}
+	for name, damage := range tests {
+		t.Run(name, func(t *testing.T) {
+			store, _ := newTestStore(t)
+			storeAndCheck := func() string {
+				t.Helper()
+				if _, err := store.StoreLayer(digest, strings.NewReader(content)); err != nil {
+					t.Fatalf("StoreLayer() error = %v", err)
+				}
+				missing, exists, err := store.HasLayers([]string{digest})
+				if err != nil || len(missing) != 0 || len(exists) != 1 {
+					t.Fatalf("HasLayers() after store = %v, %v, %v, want layer to exist", missing, exists, err)
+				}
+				path, err := store.GetLayerPath(digest)
+				if err != nil {
+					t.Fatalf("GetLayerPath() error = %v", err)
+				}
+				return path
+			}
+
+			if err := damage(storeAndCheck()); err != nil {
+				t.Fatalf("damage layer: %v", err)
+			}
+			missing, exists, err := store.HasLayers([]string{digest})
+			if err != nil || len(missing) != 1 || len(exists) != 0 {
+				t.Fatalf("HasLayers() after damage = %v, %v, %v, want layer to be missing", missing, exists, err)
+			}
+
+			// Uploading again replaces the damaged copy.
+			stored, err := os.ReadFile(storeAndCheck())
+			if err != nil || string(stored) != content {
+				t.Errorf("stored content = %q, %v, want %q", stored, err, content)
+			}
+		})
+	}
+}
+
 func TestDiffIDsByDigest(t *testing.T) {
 	blobDigest := digestFor([]byte("compressed blob"))
 	diffID := digestFor([]byte("uncompressed layer"))
