@@ -89,6 +89,16 @@ func layerFileIntact(root *os.Root, digest string, size int64) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() == size
 }
 
+// syncDir flushes a directory so entries created in it survive a power loss.
+func syncDir(root *os.Root, name string) error {
+	dir, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
 // StoreLayer saves a layer from a reader and verifies its digest
 // The digest should be in the format "sha256:hexstring"
 func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) {
@@ -133,12 +143,22 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 		return 0, fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expectedHash, actualHash)
 	}
 
+	// The layer must be on disk before the database says it exists. Otherwise a
+	// power loss can leave a record pointing at an empty or partial file.
+	if err := tempFile.Sync(); err != nil {
+		return 0, fmt.Errorf("failed to sync layer: %w", err)
+	}
 	if err := tempFile.Close(); err != nil {
 		return 0, fmt.Errorf("failed to close temporary file: %w", err)
 	}
 
 	if err := root.Rename(tempRel, layerRel); err != nil {
 		return 0, fmt.Errorf("failed to rename layer file: %w", err)
+	}
+	for _, dir := range []string{expectedHash, "."} {
+		if err := syncDir(root, dir); err != nil {
+			return 0, fmt.Errorf("failed to sync layer directory: %w", err)
+		}
 	}
 
 	now := time.Now()
