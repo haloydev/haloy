@@ -125,6 +125,12 @@ func getBuilderWorkDir(configPath string) string {
 	return filepath.Dir(configPath)
 }
 
+// imageUploadResponseTimeout bounds the wait for a response once a request is
+// sent. The server loads the image into Docker before responding, which it
+// allows to take up to 10 minutes (imageLoadTimeout in internal/api), so this
+// must be longer. It matches the proxy's apiResponseHeaderTimeout.
+const imageUploadResponseTimeout = 15 * time.Minute
+
 // UploadImage uploads a Docker image to the specified server
 // It tries layer-based upload first (efficient), falls back to full tar upload
 func UploadImage(ctx context.Context, imageRef string, resolvedTargetConfigs []*config.TargetConfig) error {
@@ -152,7 +158,7 @@ func UploadImage(ctx context.Context, imageRef string, resolvedTargetConfigs []*
 			return fmt.Errorf("failed to get authentication token: %w", err)
 		}
 
-		api, err := apiclient.NewWithTimeout(resolvedDeployConfig.Server, token, 5*time.Minute)
+		api, err := apiclient.NewWithTimeout(resolvedDeployConfig.Server, token, imageUploadResponseTimeout)
 		if err != nil {
 			return fmt.Errorf("failed to create API client: %w", err)
 		}
