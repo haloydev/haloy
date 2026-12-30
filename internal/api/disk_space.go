@@ -444,6 +444,8 @@ func digestFromLayerPath(layerPath string) (string, error) {
 	}
 }
 
+// ensureDiskSpaceOrPruneLayers runs check and, if it reports insufficient disk
+// space, prunes unused layers and runs it once more.
 func (s *APIServer) ensureDiskSpaceOrPruneLayers(ctx context.Context, check func() error) error {
 	err := check()
 	if err == nil {
@@ -455,7 +457,11 @@ func (s *APIServer) ensureDiskSpaceOrPruneLayers(ctx context.Context, check func
 	}
 
 	logger := logging.NewLogger(s.logLevel, s.logBroker)
-	pruned, freed, pruneErr := layerstore.PruneUnusedLayers(ctx, s.db, logger)
+	pruneLayers := s.pruneLayers
+	if pruneLayers == nil {
+		pruneLayers = layerstore.PruneUnusedLayers
+	}
+	pruned, freed, pruneErr := pruneLayers(ctx, s.db, logger)
 	if pruneErr != nil {
 		logger.Warn("Failed to prune unused layers during disk recovery", "error", pruneErr)
 		return err

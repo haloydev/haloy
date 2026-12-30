@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
 	"github.com/haloydev/haloy/internal/apitypes"
@@ -27,39 +29,20 @@ func (s *APIServer) handleImageDiskSpaceCheck() http.HandlerFunc {
 			return
 		}
 
-		var (
-			result diskSpaceCheckResult
-			err    error
-		)
-
-		if s.imageDiskSpaceCheck != nil {
-			result, err = s.imageDiskSpaceCheck(r.Context(), req)
-		} else if fullUploadMode {
-			result, err = checkDiskSpaceForUpload(r.Context(), osDiskSpaceProbe{}, req.UploadSizeBytes)
-		} else {
-			result, err = checkDiskSpaceForLayeredUpload(r.Context(), osDiskSpaceProbe{}, req.LayerUploadBytes, req.AssembledImageSizeBytes)
-		}
-		if err != nil {
+		// Runs again after pruning, so it must measure the disk on every call.
+		var result diskSpaceCheckResult
+		err := s.ensureDiskSpaceOrPruneLayers(r.Context(), func() error {
+			var err error
+			result, err = s.checkImageDiskSpace(r.Context(), req)
+			if err != nil {
+				return err
+			}
+			return result.Err()
+		})
+		// Insufficient space is reported in the response body, not as an error.
+		if _, insufficient := errors.AsType[*insufficientDiskSpaceError](err); err != nil && !insufficient {
 			writeImageHandlerError(w, "Failed disk space preflight", err)
 			return
-		}
-
-		if !result.OK {
-			if err := s.ensureDiskSpaceOrPruneLayers(r.Context(), func() error {
-				return result.Err()
-			}); err == nil {
-				if s.imageDiskSpaceCheck != nil {
-					result, err = s.imageDiskSpaceCheck(r.Context(), req)
-				} else if fullUploadMode {
-					result, err = checkDiskSpaceForUpload(r.Context(), osDiskSpaceProbe{}, req.UploadSizeBytes)
-				} else {
-					result, err = checkDiskSpaceForLayeredUpload(r.Context(), osDiskSpaceProbe{}, req.LayerUploadBytes, req.AssembledImageSizeBytes)
-				}
-				if err != nil {
-					writeImageHandlerError(w, "Failed disk space preflight", err)
-					return
-				}
-			}
 		}
 
 		resp := apitypes.ImageDiskSpaceCheckResponse{
@@ -74,4 +57,14 @@ func (s *APIServer) handleImageDiskSpaceCheck() http.HandlerFunc {
 			return
 		}
 	}
+}
+
+func (s *APIServer) checkImageDiskSpace(ctx context.Context, req apitypes.ImageDiskSpaceCheckRequest) (diskSpaceCheckResult, error) {
+	if s.imageDiskSpaceCheck != nil {
+		return s.imageDiskSpaceCheck(ctx, req)
+	}
+	if req.UploadSizeBytes > 0 {
+		return checkDiskSpaceForUpload(ctx, osDiskSpaceProbe{}, req.UploadSizeBytes)
+	}
+	return checkDiskSpaceForLayeredUpload(ctx, osDiskSpaceProbe{}, req.LayerUploadBytes, req.AssembledImageSizeBytes)
 }

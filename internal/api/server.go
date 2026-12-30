@@ -36,6 +36,7 @@ type APIServer struct {
 	layerUploadDiskSpaceCheck func(context.Context, int64) error
 	assembleDiskSpaceCheck    func(context.Context, apitypes.ImageAssembleRequest) error
 	imageDiskSpaceCheck       func(context.Context, apitypes.ImageDiskSpaceCheckRequest) (diskSpaceCheckResult, error)
+	pruneLayers               func(context.Context, *storage.DB, *slog.Logger) (int, int64, error)
 	imagePrune                func(context.Context, apitypes.ImagePruneRequest) (apitypes.ImagePruneResponse, error)
 	registryAuthProvider      func(config.Image) (*config.RegistryAuth, error)
 	registryLoginCheck        func(context.Context, config.RegistryAuth) error
