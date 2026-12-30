@@ -34,8 +34,9 @@ func TestPostFileStreamsMultipartUpload(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if r.ContentLength > 0 {
-			t.Errorf("expected streamed (chunked) upload, got Content-Length %d", r.ContentLength)
+		// The server's disk space check needs the length up front.
+		if r.ContentLength <= int64(len(content)) {
+			t.Errorf("Content-Length = %d, want more than the %d byte file", r.ContentLength, len(content))
 		}
 		file, header, err := r.FormFile("image")
 		if err != nil {

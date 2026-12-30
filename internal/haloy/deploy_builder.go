@@ -499,6 +499,8 @@ func uploadSingleLayer(ctx context.Context, api *apiclient.APIClient, tarPath st
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Layer-Digest", digest)
+	// Without a length the body is sent chunked and the server skips its disk space check.
+	req.ContentLength = info.size
 
 	resp, err := api.Do(req)
 	layerReader.Close()

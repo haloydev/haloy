@@ -230,35 +230,31 @@ func (c *APIClient) PostFile(ctx context.Context, path, fieldName, filePath stri
 	}
 	defer file.Close()
 
-	pipeReader, pipeWriter := io.Pipe()
-	writer := multipart.NewWriter(pipeWriter)
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat file: %w", err)
+	}
 
-	go func() {
-		part, err := writer.CreateFormFile(fieldName, filepath.Base(filePath))
-		if err != nil {
-			pipeWriter.CloseWithError(fmt.Errorf("failed to create form file: %w", err))
-			return
-		}
-
-		if _, err := io.Copy(part, file); err != nil {
-			pipeWriter.CloseWithError(fmt.Errorf("failed to copy file data: %w", err))
-			return
-		}
-
-		if err := writer.Close(); err != nil {
-			pipeWriter.CloseWithError(fmt.Errorf("failed to close multipart writer: %w", err))
-			return
-		}
-
-		pipeWriter.Close()
-	}()
+	// Buffer only the multipart framing, so the total length is known up front.
+	// Without a length the server skips its disk space check.
+	var framing bytes.Buffer
+	writer := multipart.NewWriter(&framing)
+	if _, err := writer.CreateFormFile(fieldName, filepath.Base(filePath)); err != nil {
+		return fmt.Errorf("failed to create form file: %w", err)
+	}
+	headerLen := framing.Len()
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("failed to close multipart writer: %w", err)
+	}
+	header, trailer := framing.Bytes()[:headerLen], framing.Bytes()[headerLen:]
+	body := io.MultiReader(bytes.NewReader(header), file, bytes.NewReader(trailer))
 
 	url := fmt.Sprintf("%s/v1/%s", c.baseURL, path)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, pipeReader)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, body)
 	if err != nil {
-		pipeReader.Close()
 		return fmt.Errorf("failed to create request: %w", err)
 	}
+	req.ContentLength = int64(framing.Len()) + info.Size()
 
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	c.setAuthHeader(req)
