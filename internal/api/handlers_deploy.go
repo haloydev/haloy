@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/haloydev/haloy/internal/apitypes"
@@ -67,25 +68,33 @@ func (s *APIServer) handleDeploy() http.HandlerFunc {
 	}
 }
 
-// startDeploy runs the deployment in the background and reports to its deployment log.
+// startDeploy runs the deployment in the background once no other deployment of the app is running.
 func (s *APIServer) startDeploy(req apitypes.DeployRequest) {
 	deploymentLogger := logging.NewDeploymentLogger(req.DeploymentID, s.logLevel, s.logBroker)
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), defaultContextTimeout)
-		defer cancel()
+		lock := s.waitForAppLock(req.TargetConfig.Name, deploymentLogger)
+		defer lock.Unlock()
 
-		cli, err := docker.NewClient(ctx)
-		if err != nil {
-			logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Failed to create Docker client", err)
-			return
-		}
-		defer cli.Close()
-
-		if err := deploy.DeployApp(ctx, cli, s.db, req.DeploymentID, req.TargetConfig, req.RollbackDeployConfig, deploymentLogger); err != nil {
-			logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Deployment failed", err)
-		}
+		s.runDeploy(req, deploymentLogger)
 	}()
+}
+
+// runDeploy deploys req and reports to its deployment log. The caller must hold the app lock.
+func (s *APIServer) runDeploy(req apitypes.DeployRequest, deploymentLogger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), defaultContextTimeout)
+	defer cancel()
+
+	cli, err := docker.NewClient(ctx)
+	if err != nil {
+		logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Failed to create Docker client", err)
+		return
+	}
+	defer cli.Close()
+
+	if err := deploy.DeployApp(ctx, cli, s.db, req.DeploymentID, req.TargetConfig, req.RollbackDeployConfig, deploymentLogger); err != nil {
+		logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Deployment failed", err)
+	}
 }
 
 // handleDeploymentLogs handles SSE connections for deployment logs

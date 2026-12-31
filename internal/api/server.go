@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/haloydev/haloy/internal/apitypes"
@@ -41,6 +42,7 @@ type APIServer struct {
 	registryLoginCheck        func(context.Context, config.RegistryAuth) error
 	domainPolicy              func(config.TargetConfig, string, []string) error
 	proxyStatus               func(context.Context) (*proxywire.Status, error)
+	appLocks                  sync.Map // app name -> *sync.Mutex
 }
 
 // SetDomainPolicyFunc installs the publisher's admission check before serving.
@@ -53,6 +55,22 @@ func (s *APIServer) SetDomainPolicyFunc(fn func(config.TargetConfig, string, []s
 // Call it before serving: handlers read it without synchronization.
 func (s *APIServer) SetProxyStatusFunc(fn func(context.Context) (*proxywire.Status, error)) {
 	s.proxyStatus = fn
+}
+
+// appLock returns the mutex that serializes deployments of app.
+func (s *APIServer) appLock(app string) *sync.Mutex {
+	lock, _ := s.appLocks.LoadOrStore(app, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// waitForAppLock locks app, telling the deployment log when it has to wait for another deployment.
+func (s *APIServer) waitForAppLock(app string, logger *slog.Logger) *sync.Mutex {
+	lock := s.appLock(app)
+	if !lock.TryLock() {
+		logger.Info("Waiting for the running deployment to finish", "app", app)
+		lock.Lock()
+	}
+	return lock
 }
 
 func NewServer(apiToken string, db *storage.DB, logBroker logging.StreamPublisher, logLevel slog.Level, policies ...TunnelPolicy) *APIServer {

@@ -2,15 +2,20 @@ package api
 
 import (
 	"bytes"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/haloydev/haloy/internal/apitypes"
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/storage"
+	"github.com/moby/moby/api/types/container"
+	"github.com/oklog/ulid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,4 +51,15 @@ func TestDeployStoresAutoUpdateRequest(t *testing.T) {
 	require.Empty(t, requests)
 
 	require.Equal(t, http.StatusBadRequest, deployImage(config.Image{Repository: "nginx", AutoUpdate: true, PullPolicy: config.PullPolicyNever}))
+}
+
+func TestDeployedWithin(t *testing.T) {
+	deployedAgo := func(d time.Duration) container.Summary {
+		id := ulid.MustNew(ulid.Timestamp(time.Now().Add(-d)), rand.Reader).String()
+		return container.Summary{Labels: map[string]string{config.LabelDeploymentID: strings.ToLower(id)}}
+	}
+	legacy := container.Summary{Labels: map[string]string{config.LabelDeploymentID: "20260222010101"}}
+
+	require.True(t, deployedWithin([]container.Summary{deployedAgo(2 * time.Hour), deployedAgo(time.Minute)}, time.Hour))
+	require.False(t, deployedWithin([]container.Summary{deployedAgo(2 * time.Hour), legacy}, time.Hour))
 }

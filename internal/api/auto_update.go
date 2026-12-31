@@ -6,13 +6,20 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/haloydev/haloy/internal/apitypes"
+	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/docker"
+	"github.com/haloydev/haloy/internal/logging"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 	"github.com/oklog/ulid"
 )
+
+// autoUpdateGracePeriod leaves recently deployed apps alone, so an auto-update
+// does not replace a manual deploy that was made from a newer config.
+const autoUpdateGracePeriod = time.Hour
 
 // AutoUpdate redeploys running apps with image.auto_update whose tag points to a new image.
 func (s *APIServer) AutoUpdate(ctx context.Context) {
@@ -46,12 +53,22 @@ func (s *APIServer) AutoUpdate(ctx context.Context) {
 
 // autoUpdate pulls the app's image and redeploys req if the running containers use an older one.
 func (s *APIServer) autoUpdate(ctx context.Context, cli *client.Client, req apitypes.DeployRequest) error {
+	// another deployment is running, the next run checks again
+	lock := s.appLock(req.TargetConfig.Name)
+	if !lock.TryLock() {
+		return nil
+	}
+	defer lock.Unlock()
+
 	containers, err := docker.GetAppContainers(ctx, cli, false, req.TargetConfig.Name)
 	if err != nil {
 		return err
 	}
 	// stopped apps stay stopped
 	if len(containers) == 0 {
+		return nil
+	}
+	if deployedWithin(containers, autoUpdateGracePeriod) {
 		return nil
 	}
 
@@ -77,6 +94,14 @@ func (s *APIServer) autoUpdate(ctx context.Context, cli *client.Client, req apit
 	}
 
 	s.logger.Info("Auto-updating app to new image", "app", req.TargetConfig.Name, "image", image.ImageRef(), "deploymentID", req.DeploymentID)
-	s.startDeploy(req)
+	s.runDeploy(req, logging.NewDeploymentLogger(req.DeploymentID, s.logLevel, s.logBroker))
 	return nil
+}
+
+// deployedWithin reports whether a container belongs to a deployment younger than d.
+func deployedWithin(containers []container.Summary, d time.Duration) bool {
+	return slices.ContainsFunc(containers, func(c container.Summary) bool {
+		id, err := ulid.Parse(c.Labels[config.LabelDeploymentID])
+		return err == nil && time.Since(ulid.Time(id.Time())) < d
+	})
 }

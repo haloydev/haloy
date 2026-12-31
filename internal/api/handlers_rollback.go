@@ -53,6 +53,9 @@ func (s *APIServer) handleRollback() http.HandlerFunc {
 		deploymentLogger := logging.NewDeploymentLogger(req.NewDeploymentID, s.logLevel, s.logBroker)
 
 		go func() {
+			lock := s.waitForAppLock(deployConfig.Name, deploymentLogger)
+			defer lock.Unlock()
+
 			ctx := context.Background()
 			ctx, cancel := context.WithTimeout(ctx, defaultContextTimeout)
 			defer cancel()
