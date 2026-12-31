@@ -16,6 +16,8 @@ func (db *DB) Migrate() error {
 		return err
 	}
 
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS auto_updates (app TEXT PRIMARY KEY, request JSON NOT NULL)`)
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS auto_updates (
+		app TEXT PRIMARY KEY, request JSON NOT NULL, attempted_image TEXT NOT NULL DEFAULT ''
+	)`)
 	return err
 }

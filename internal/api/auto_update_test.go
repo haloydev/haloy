@@ -43,7 +43,15 @@ func TestDeployStoresAutoUpdateRequest(t *testing.T) {
 	requests, err := s.db.AutoUpdates()
 	require.NoError(t, err)
 	require.Len(t, requests, 1)
-	require.Contains(t, string(requests[0]), `"autoUpdate":true`)
+	require.Contains(t, string(requests[0].Request), `"autoUpdate":true`)
+
+	// a manual deploy clears the attempted image, so a failed auto-update can be retried
+	require.NoError(t, s.db.SetAutoUpdateAttempt("app", "sha256:broken"))
+	require.Equal(t, http.StatusAccepted, deployImage(config.Image{Repository: "nginx", AutoUpdate: true}))
+	requests, err = s.db.AutoUpdates()
+	require.NoError(t, err)
+	require.Len(t, requests, 1)
+	require.Empty(t, requests[0].AttemptedImage)
 
 	require.Equal(t, http.StatusAccepted, deployImage(config.Image{Repository: "nginx"}))
 	requests, err = s.db.AutoUpdates()
