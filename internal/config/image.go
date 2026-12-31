@@ -18,6 +18,7 @@ type Image struct {
 	RegistryAuth *RegistryAuth `json:"registry,omitempty" yaml:"registry,omitempty" toml:"registry,omitempty"`
 	Build        *bool         `json:"build,omitempty" yaml:"build,omitempty" toml:"build,omitempty"`
 	BuildConfig  *BuildConfig  `json:"buildConfig,omitempty" yaml:"build_config,omitempty" toml:"build_config,omitempty"`
+	AutoUpdate   bool          `json:"autoUpdate,omitempty" yaml:"auto_update,omitempty" toml:"auto_update,omitempty"`
 }
 
 func ImageDecodeHook() mapstructure.DecodeHookFuncType {
@@ -136,6 +137,15 @@ func (i *Image) Validate(format string) error {
 		validPullPolicies := []PullPolicy{PullPolicyAlways, PullPolicyIfMissing, PullPolicyNever}
 		if !slices.Contains(validPullPolicies, i.PullPolicy) {
 			return fmt.Errorf("image.pull_policy '%s' is invalid (must be 'always', 'if_missing', or 'never')", i.PullPolicy)
+		}
+	}
+
+	if i.AutoUpdate {
+		if i.EffectivePullPolicy() != PullPolicyAlways {
+			return fmt.Errorf("image.auto_update requires image.pull_policy 'always'")
+		}
+		if i.ShouldBuild() && i.GetEffectivePushStrategy() == BuildPushOptionServer {
+			return fmt.Errorf("image.auto_update requires an image pulled from a registry")
 		}
 	}
 

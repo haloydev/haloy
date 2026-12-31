@@ -641,6 +641,14 @@ func TestMergeImage(t *testing.T) {
 		errMsg       string
 	}{
 		{
+			name: "target enables auto update over base",
+			targetConfig: config.TargetConfig{
+				Image: &config.Image{AutoUpdate: true},
+			},
+			baseImage: &config.Image{Repository: "nginx"},
+			expected:  &config.Image{Repository: "nginx", AutoUpdate: true},
+		},
+		{
 			name: "target image fields override base, unset fields kept",
 			targetConfig: config.TargetConfig{
 				Image: &config.Image{
@@ -1138,6 +1146,30 @@ func TestPresetImagesDefaultToPullIfMissing(t *testing.T) {
 			}
 			if result.Image.PullPolicy != config.PullPolicyIfMissing {
 				t.Fatalf("Image.PullPolicy = %q, want %q", result.Image.PullPolicy, config.PullPolicyIfMissing)
+			}
+		})
+	}
+}
+
+func TestPresetImagesWithAutoUpdateKeepPullAlways(t *testing.T) {
+	for _, preset := range []config.Preset{config.PresetDatabase, config.PresetService} {
+		t.Run(string(preset), func(t *testing.T) {
+			deployConfig := config.DeployConfig{
+				Name:   "beszel",
+				Server: "test.haloy.dev",
+				Preset: preset,
+				Image:  &config.Image{Repository: "henrygd/beszel", AutoUpdate: true},
+			}
+
+			result, err := MergeToTarget(deployConfig, config.TargetConfig{}, "beszel", "yaml")
+			if err != nil {
+				t.Fatalf("MergeToTarget() unexpected error = %v", err)
+			}
+			if err := result.Validate("yaml"); err != nil {
+				t.Fatalf("Validate() unexpected error = %v", err)
+			}
+			if result.Image.EffectivePullPolicy() != config.PullPolicyAlways {
+				t.Fatalf("Image.EffectivePullPolicy() = %q, want %q", result.Image.EffectivePullPolicy(), config.PullPolicyAlways)
 			}
 		})
 	}
