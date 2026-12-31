@@ -382,6 +382,7 @@ func Run(debug bool) {
 			} else if pruned > 0 {
 				logger.Info("Pruned unused layers", "count", pruned, "bytes_freed", freed)
 			}
+			go apiServer.AutoUpdate(ctx)
 			go func() {
 				deploymentCtx, cancelDeployment := context.WithTimeout(ctx, updateTimeout)
 				defer cancelDeployment()

@@ -44,6 +44,12 @@ func (s *APIServer) handleRollback() http.HandlerFunc {
 			return
 		}
 
+		// a rollback pins the app until the next deploy
+		if err := s.db.DeleteAutoUpdate(deployConfig.Name); err != nil {
+			http.Error(w, fmt.Sprintf("Failed to clear auto-update settings: %v", err), http.StatusInternalServerError)
+			return
+		}
+
 		deploymentLogger := logging.NewDeploymentLogger(req.NewDeploymentID, s.logLevel, s.logBroker)
 
 		go func() {

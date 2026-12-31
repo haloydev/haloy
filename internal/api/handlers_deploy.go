@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -28,6 +30,13 @@ func (s *APIServer) handleDeploy() http.HandlerFunc {
 			return
 		}
 
+		// stored before server registry auth is applied, so auto-updates pick up rotated credentials
+		autoUpdateRequest, err := json.Marshal(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
 		if err := s.applyServerRegistryAuth(&req.TargetConfig); err != nil {
 			http.Error(w, fmt.Sprintf("Failed to resolve server registry authentication: %v", err), http.StatusInternalServerError)
 			return
@@ -42,28 +51,41 @@ func (s *APIServer) handleDeploy() http.HandlerFunc {
 			return
 		}
 
-		deploymentLogger := logging.NewDeploymentLogger(req.DeploymentID, s.logLevel, s.logBroker)
+		if req.TargetConfig.Image != nil && req.TargetConfig.Image.AutoUpdate {
+			err = s.db.SaveAutoUpdate(req.TargetConfig.Name, autoUpdateRequest)
+		} else {
+			err = s.db.DeleteAutoUpdate(req.TargetConfig.Name)
+		}
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Failed to save auto-update settings: %v", err), http.StatusInternalServerError)
+			return
+		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), defaultContextTimeout)
-
-		go func() {
-			defer cancel()
-
-			cli, err := docker.NewClient(ctx)
-			if err != nil {
-				logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Failed to create Docker client", err)
-				return
-			}
-			defer cli.Close()
-
-			if err := deploy.DeployApp(ctx, cli, s.db, req.DeploymentID, req.TargetConfig, req.RollbackDeployConfig, deploymentLogger); err != nil {
-				logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Deployment failed", err)
-				return
-			}
-		}()
+		s.startDeploy(req)
 
 		w.WriteHeader(http.StatusAccepted)
 	}
+}
+
+// startDeploy runs the deployment in the background and reports to its deployment log.
+func (s *APIServer) startDeploy(req apitypes.DeployRequest) {
+	deploymentLogger := logging.NewDeploymentLogger(req.DeploymentID, s.logLevel, s.logBroker)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), defaultContextTimeout)
+		defer cancel()
+
+		cli, err := docker.NewClient(ctx)
+		if err != nil {
+			logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Failed to create Docker client", err)
+			return
+		}
+		defer cli.Close()
+
+		if err := deploy.DeployApp(ctx, cli, s.db, req.DeploymentID, req.TargetConfig, req.RollbackDeployConfig, deploymentLogger); err != nil {
+			logging.LogDeploymentFailed(deploymentLogger, req.DeploymentID, req.TargetConfig.Name, "Deployment failed", err)
+		}
+	}()
 }
 
 // handleDeploymentLogs handles SSE connections for deployment logs
@@ -91,27 +113,31 @@ func (s *APIServer) handleDeploymentLogs() http.HandlerFunc {
 	}
 }
 
-// An older CLI can discard client_auth from both copies of a deployment.
-// Require an explicit policy version even on apparently public domains.
 func (s *APIServer) admitDomains(w http.ResponseWriter, r *http.Request, target config.TargetConfig, id string, policy apitypes.DomainPolicy) bool {
-	if len(target.Domains) == 0 && len(policy.AllowPublicHosts) == 0 {
-		return true
-	}
-	if policy.DomainPolicyVersion != constants.DomainPolicyVersion {
-		http.Error(w, "Upgrade the Haloy CLI before deploying or rolling back domains (domain-policy-v1 required)", http.StatusBadRequest)
-		return false
-	}
-	if (target.RequiresClientAuth() || len(policy.AllowPublicHosts) > 0) && !compatibleProxy(s.currentProxy(r.Context())) {
-		http.Error(w, "Client authentication requires a running, compatible haloy-proxy", http.StatusServiceUnavailable)
-		return false
-	}
-	if s.domainPolicy == nil {
-		http.Error(w, "Domain policy unavailable", http.StatusServiceUnavailable)
-		return false
-	}
-	if err := s.domainPolicy(target, id, policy.AllowPublicHosts); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+	if code, err := s.checkDomains(r.Context(), target, id, policy); err != nil {
+		http.Error(w, err.Error(), code)
 		return false
 	}
 	return true
+}
+
+// An older CLI can discard client_auth from both copies of a deployment.
+// Require an explicit policy version even on apparently public domains.
+func (s *APIServer) checkDomains(ctx context.Context, target config.TargetConfig, id string, policy apitypes.DomainPolicy) (int, error) {
+	if len(target.Domains) == 0 && len(policy.AllowPublicHosts) == 0 {
+		return 0, nil
+	}
+	if policy.DomainPolicyVersion != constants.DomainPolicyVersion {
+		return http.StatusBadRequest, errors.New("Upgrade the Haloy CLI before deploying or rolling back domains (domain-policy-v1 required)")
+	}
+	if (target.RequiresClientAuth() || len(policy.AllowPublicHosts) > 0) && !compatibleProxy(s.currentProxy(ctx)) {
+		return http.StatusServiceUnavailable, errors.New("Client authentication requires a running, compatible haloy-proxy")
+	}
+	if s.domainPolicy == nil {
+		return http.StatusServiceUnavailable, errors.New("Domain policy unavailable")
+	}
+	if err := s.domainPolicy(target, id, policy.AllowPublicHosts); err != nil {
+		return http.StatusConflict, err
+	}
+	return 0, nil
 }

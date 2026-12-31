@@ -1,0 +1,82 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"slices"
+	"strings"
+
+	"github.com/haloydev/haloy/internal/apitypes"
+	"github.com/haloydev/haloy/internal/docker"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/client"
+	"github.com/oklog/ulid"
+)
+
+// AutoUpdate redeploys running apps with image.auto_update whose tag points to a new image.
+func (s *APIServer) AutoUpdate(ctx context.Context) {
+	requests, err := s.db.AutoUpdates()
+	if err != nil {
+		s.logger.Warn("Failed to load auto-update apps", "error", err)
+		return
+	}
+	if len(requests) == 0 {
+		return
+	}
+
+	cli, err := docker.NewClient(ctx)
+	if err != nil {
+		s.logger.Warn("Failed to create Docker client for auto-update", "error", err)
+		return
+	}
+	defer cli.Close()
+
+	for _, raw := range requests {
+		var req apitypes.DeployRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			s.logger.Warn("Failed to decode auto-update request", "error", err)
+			continue
+		}
+		if err := s.autoUpdate(ctx, cli, req); err != nil {
+			s.logger.Warn("Auto-update failed", "app", req.TargetConfig.Name, "error", err)
+		}
+	}
+}
+
+// autoUpdate pulls the app's image and redeploys req if the running containers use an older one.
+func (s *APIServer) autoUpdate(ctx context.Context, cli *client.Client, req apitypes.DeployRequest) error {
+	containers, err := docker.GetAppContainers(ctx, cli, false, req.TargetConfig.Name)
+	if err != nil {
+		return err
+	}
+	// stopped apps stay stopped
+	if len(containers) == 0 {
+		return nil
+	}
+
+	if err := s.applyServerRegistryAuth(&req.TargetConfig); err != nil {
+		return err
+	}
+	image := *req.TargetConfig.Image
+	if err := docker.EnsureImageUpToDate(ctx, cli, s.logger, image); err != nil {
+		return err
+	}
+	latest, err := cli.ImageInspect(ctx, image.ImageRef())
+	if err != nil {
+		return err
+	}
+	outdated := slices.ContainsFunc(containers, func(c container.Summary) bool { return c.ImageID != latest.ID })
+	if !outdated {
+		return nil
+	}
+
+	req.DeploymentID = strings.ToLower(ulid.MustNew(ulid.Now(), rand.Reader).String())
+	if _, err := s.checkDomains(ctx, req.TargetConfig, req.DeploymentID, req.DomainPolicy); err != nil {
+		return err
+	}
+
+	s.logger.Info("Auto-updating app to new image", "app", req.TargetConfig.Name, "image", image.ImageRef(), "deploymentID", req.DeploymentID)
+	s.startDeploy(req)
+	return nil
+}
