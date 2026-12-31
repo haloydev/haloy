@@ -91,6 +91,9 @@ func mergeImage(targetConfig config.TargetConfig, images map[string]*config.Imag
 			if targetConfig.Image.BuildConfig != nil {
 				merged.BuildConfig = targetConfig.Image.BuildConfig
 			}
+			if targetConfig.Image.AutoUpdate {
+				merged.AutoUpdate = true
+			}
 			return &merged, nil
 		}
 		return targetConfig.Image, nil
@@ -291,7 +294,8 @@ func applyPreset(tc *config.TargetConfig) error {
 				Strategy: config.HistoryStrategyNone,
 			}
 		}
-		if tc.Image != nil && tc.Image.PullPolicy == "" {
+		// auto-updates need the default "always" to check the registry
+		if tc.Image != nil && tc.Image.PullPolicy == "" && !tc.Image.AutoUpdate {
 			tc.Image.PullPolicy = config.PullPolicyIfMissing
 		}
 
@@ -310,7 +314,8 @@ func applyPreset(tc *config.TargetConfig) error {
 				Strategy: config.HistoryStrategyNone,
 			}
 		}
-		if tc.Image != nil && tc.Image.PullPolicy == "" {
+		// auto-updates need the default "always" to check the registry
+		if tc.Image != nil && tc.Image.PullPolicy == "" && !tc.Image.AutoUpdate {
 			tc.Image.PullPolicy = config.PullPolicyIfMissing
 		}
 
