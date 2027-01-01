@@ -426,10 +426,9 @@ func estimateClientAssembledImageSize(req apitypes.ImageAssembleRequest, layers 
 	return total, nil
 }
 
-const (
-	layerUploadMaxRetries     = 2
-	layerUploadInitialBackoff = 2 * time.Second
-)
+const layerUploadMaxRetries = 2
+
+var layerUploadInitialBackoff = 2 * time.Second // shortened in tests
 
 // layerUploadStatusError is an upload rejected by the server with an HTTP status.
 type layerUploadStatusError struct {
@@ -443,7 +442,8 @@ func (e *layerUploadStatusError) Error() string {
 }
 
 // isRetryableLayerUploadError reports whether uploading the layer again could
-// succeed. Most 4xx responses (bad digest, oversized layer) are deterministic.
+// succeed. Most 4xx responses (bad digest, oversized layer) are deterministic,
+// and a server answers 507 only after pruning did not free enough space.
 func isRetryableLayerUploadError(err error) bool {
 	statusErr, ok := errors.AsType[*layerUploadStatusError](err)
 	if !ok {
@@ -452,6 +452,8 @@ func isRetryableLayerUploadError(err error) bool {
 	switch statusErr.statusCode {
 	case http.StatusTooManyRequests:
 		return true
+	case http.StatusInsufficientStorage:
+		return false
 	default:
 		return statusErr.statusCode >= 500
 	}
