@@ -177,8 +177,23 @@ func Run(debug bool) {
 	// The API is served on a loopback listener; the proxy forwards API-domain
 	// and localhost API traffic to it.
 	apiListenAddr := net.JoinHostPort(constants.HaloydAPIHost, constants.HaloydAPIPort)
+	apiListener, err := net.Listen("tcp", apiListenAddr)
+	if err != nil {
+		logging.LogFatal(logger, "API listener failed", "addr", apiListenAddr, "error", err)
+	}
+
+	// Holding the port means no other haloyd is using these files, and no
+	// requests are served yet.
+	removed, freed, err := layerstore.RemoveLeftoverTempFiles()
+	if err != nil {
+		logger.Warn("Failed to remove some leftover temporary files", "error", err)
+	}
+	if removed > 0 {
+		logger.Info("Removed leftover temporary files", "count", removed, "bytes_freed", freed)
+	}
+
 	go func() {
-		if err := apiServer.ListenAndServe(apiListenAddr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := apiServer.Serve(apiListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logging.LogFatal(logger, "API listener failed", "addr", apiListenAddr, "error", err)
 		}
 	}()

@@ -360,3 +360,50 @@ func TestPruneDuringUploadKeepsUpload(t *testing.T) {
 		t.Errorf("HasLayers() exists = %v, %v, want the uploaded layer", exists, err)
 	}
 }
+
+func TestRemoveLeftoverTempFiles(t *testing.T) {
+	store, dataDir := newTestStore(t)
+	const content = "layer content"
+	digest := digestFor([]byte(content))
+	if _, err := store.StoreLayer(digest, strings.NewReader(content)); err != nil {
+		t.Fatalf("StoreLayer() error = %v", err)
+	}
+
+	layerDir := filepath.Join(constants.LayersDir, strings.TrimPrefix(digest, "sha256:"))
+	files := map[string]bool{ // path to whether it should be removed
+		filepath.Join(layerDir, "layer-ABC.tar.tmp"):                     true,
+		filepath.Join(constants.TempDir, "haloy-image-1.tar"):            true,
+		filepath.Join(constants.TempDir, "haloy-assembled-1.tar"):        true,
+		filepath.Join(constants.TempDir, "something-else.tar"):           false,
+		filepath.Join(constants.LayersDir, "layer-not-in-a-dir.tar.tmp"): false,
+	}
+	if err := os.MkdirAll(filepath.Join(dataDir, constants.TempDir), 0o700); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	for name := range files {
+		if err := os.WriteFile(filepath.Join(dataDir, name), []byte("12345"), 0o600); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
+		}
+	}
+
+	count, bytes, err := RemoveLeftoverTempFiles()
+	if err != nil || count != 3 || bytes != 15 {
+		t.Errorf("RemoveLeftoverTempFiles() = %d, %d, %v, want 3, 15, nil", count, bytes, err)
+	}
+	for name, wantRemoved := range files {
+		if _, err := os.Stat(filepath.Join(dataDir, name)); os.IsNotExist(err) != wantRemoved {
+			t.Errorf("%s: removed = %v, want %v", name, os.IsNotExist(err), wantRemoved)
+		}
+	}
+	if _, exists, err := store.HasLayers([]string{digest}); err != nil || len(exists) != 1 {
+		t.Errorf("HasLayers() exists = %v, %v, want stored layer kept", exists, err)
+	}
+
+	// A fresh server has no temp directory yet.
+	if err := os.RemoveAll(filepath.Join(dataDir, constants.TempDir)); err != nil {
+		t.Fatalf("RemoveAll() error = %v", err)
+	}
+	if count, _, err := RemoveLeftoverTempFiles(); err != nil || count != 0 {
+		t.Errorf("RemoveLeftoverTempFiles() without temp dir = %d, %v, want 0, nil", count, err)
+	}
+}

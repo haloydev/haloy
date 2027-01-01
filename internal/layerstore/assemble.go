@@ -23,7 +23,7 @@ func (s *LayerStore) AssembleImageTar(req apitypes.ImageAssembleRequest) (string
 	}
 
 	// Create temporary file for the assembled tar
-	tempFile, err := os.CreateTemp(tempDir, "haloy-assembled-*.tar")
+	tempFile, err := os.CreateTemp(tempDir, config.AssembledImageTempGlob)
 	if err != nil {
 		return "", fmt.Errorf("failed to create temporary file: %w", err)
 	}

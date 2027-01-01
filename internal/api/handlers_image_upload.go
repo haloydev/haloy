@@ -64,7 +64,7 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 			return
 		}
 
-		tempFile, err := os.CreateTemp(tempDir, "haloy-image-*.tar")
+		tempFile, err := os.CreateTemp(tempDir, config.UploadedImageTempGlob)
 		if err != nil {
 			http.Error(w, "Failed to create temporary file", http.StatusInternalServerError)
 			return

@@ -29,6 +29,13 @@ func DataDir() (string, error) {
 	return constants.SystemDataDir, nil
 }
 
+// Name patterns of the files haloyd creates in the image temp directory. Files
+// matching them are deleted when haloyd starts.
+const (
+	UploadedImageTempGlob  = "haloy-image-*.tar"
+	AssembledImageTempGlob = "haloy-assembled-*.tar"
+)
+
 // ImageTempDirPath returns the directory used for temporary image tar files on the daemon.
 // It is placed under the haloy data directory so large uploads/assembly don't depend on /tmp.
 func ImageTempDirPath() (string, error) {
