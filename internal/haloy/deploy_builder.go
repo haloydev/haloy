@@ -9,10 +9,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/haloydev/haloy/internal/apiclient"
@@ -133,16 +135,31 @@ func getBuilderWorkDir(configPath string) string {
 const imageUploadResponseTimeout = 15 * time.Minute
 
 // UploadImage uploads a Docker image to the specified server
-// It tries layer-based upload first (efficient), falls back to full tar upload
+// It tries layer-based upload first (efficient), falls back to full tar upload.
+// Interrupting the command cancels the upload, so that the temporary files are
+// removed.
 func UploadImage(ctx context.Context, imageRef string, resolvedTargetConfigs []*config.TargetConfig) error {
-	sanitized := strings.NewReplacer("/", "-", ":", "-").Replace(imageRef)
-	tempFile, err := os.CreateTemp("", fmt.Sprintf("haloy-upload-%s-*.tar", sanitized))
-	if err != nil {
-		return fmt.Errorf("failed to create temporary file: %w", err)
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// A second interrupt exits immediately.
+	context.AfterFunc(ctx, stop)
+
+	err := uploadImage(ctx, imageRef, resolvedTargetConfigs)
+	if ctx.Err() != nil {
+		return fmt.Errorf("image upload interrupted: %w", ctx.Err())
 	}
-	tempPath := tempFile.Name()
-	tempFile.Close()
-	defer os.Remove(tempPath)
+	return err
+}
+
+func uploadImage(ctx context.Context, imageRef string, resolvedTargetConfigs []*config.TargetConfig) error {
+	// docker save may write to a temporary file of its own next to the image
+	// tar, so remove the whole directory afterwards.
+	tempDir, err := os.MkdirTemp("", "haloy-upload-*")
+	if err != nil {
+		return fmt.Errorf("failed to create temporary directory: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+	tempPath := filepath.Join(tempDir, "image.tar")
 
 	if err := saveImageTar(ctx, imageRef, tempPath); err != nil {
 		return withLocalDockerDiskFullHint(fmt.Errorf("failed to save image to tar: %w", err))
@@ -171,6 +188,9 @@ func UploadImage(ctx context.Context, imageRef string, resolvedTargetConfigs []*
 		if supportsLayerUpload {
 			ui.Info("Pushing image %s to %s", imageRef, resolvedDeployConfig.Server)
 			if err := uploadImageLayered(ctx, api, imageRef, tempPath, supportsImagePreflight); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				ui.Warn("Layer-based push failed, falling back to full push: %v", err)
 				if supportsImagePreflight {
 					if err := reportFullUploadDiskSpace(ctx, api, uint64(tempInfo.Size())); err != nil {

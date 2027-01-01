@@ -4,12 +4,14 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -176,6 +178,52 @@ func TestUploadImage_LayerRejections(t *testing.T) {
 			expectEmptyDir(t, tempDir)
 		})
 	}
+}
+
+func TestUploadImage_InterruptRemovesTemporaryFiles(t *testing.T) {
+	t.Run("during upload", func(t *testing.T) {
+		tempDir := setupImageUpload(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var fullUploads atomic.Int32
+		server := newImageUploadServer(t, &fullUploads, func(_ http.ResponseWriter, r *http.Request) {
+			if entries, _ := os.ReadDir(tempDir); len(entries) != 1 {
+				t.Errorf("temporary entries during the upload = %d, want 1", len(entries))
+			}
+			io.Copy(io.Discard, r.Body)
+			cancel()
+			<-r.Context().Done()
+		})
+
+		err := UploadImage(ctx, "app:test", imageUploadTargets(server))
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "interrupted") {
+			t.Errorf("UploadImage() error = %v, want interrupted", err)
+		}
+		if got := fullUploads.Load(); got != 0 {
+			t.Errorf("full uploads = %d, want 0", got)
+		}
+		expectEmptyDir(t, tempDir)
+	})
+
+	t.Run("during docker save", func(t *testing.T) {
+		tempDir := setupImageUpload(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		runCLICommandInDir = func(ctx context.Context, _, _ string, args ...string) error {
+			// Docker writes to its own file and is killed before renaming it.
+			if err := os.WriteFile(filepath.Join(filepath.Dir(args[2]), ".docker-temp"), []byte("partial"), 0o600); err != nil {
+				t.Error(err)
+			}
+			cancel()
+			return ctx.Err()
+		}
+
+		err := UploadImage(ctx, "app:test", nil)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("UploadImage() error = %v, want canceled", err)
+		}
+		expectEmptyDir(t, tempDir)
+	})
 }
 
 // newImageUploadServer starts a server that has no layers yet. uploadLayer
