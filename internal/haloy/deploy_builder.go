@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -441,6 +442,21 @@ func (e *layerUploadStatusError) Error() string {
 	return fmt.Sprintf("failed to upload layer %s: server returned %d: %s", e.digest, e.statusCode, e.body)
 }
 
+// isRetryableLayerUploadError reports whether uploading the layer again could
+// succeed. Most 4xx responses (bad digest, oversized layer) are deterministic.
+func isRetryableLayerUploadError(err error) bool {
+	statusErr, ok := errors.AsType[*layerUploadStatusError](err)
+	if !ok {
+		return true
+	}
+	switch statusErr.statusCode {
+	case http.StatusTooManyRequests:
+		return true
+	default:
+		return statusErr.statusCode >= 500
+	}
+}
+
 func uploadLayerWithRetry(ctx context.Context, api *apiclient.APIClient, tarPath string, info layerInfo, digest string, progress *ui.ProgressBar) error {
 	var lastErr error
 	backoff := layerUploadInitialBackoff
@@ -464,9 +480,7 @@ func uploadLayerWithRetry(ctx context.Context, api *apiclient.APIClient, tarPath
 			return ctx.Err()
 		}
 
-		// 4xx responses (bad digest, oversized layer) are deterministic; retrying
-		// re-uploads the whole layer for the same rejection.
-		if statusErr, ok := errors.AsType[*layerUploadStatusError](lastErr); ok && statusErr.statusCode >= 400 && statusErr.statusCode < 500 {
+		if !isRetryableLayerUploadError(lastErr) {
 			return lastErr
 		}
 	}

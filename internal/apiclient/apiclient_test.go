@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -276,5 +278,130 @@ func TestRedirectsAreRefused(t *testing.T) {
 	}
 	if got := redirected.Load(); got != 0 {
 		t.Errorf("%d requests followed the redirect", got)
+	}
+}
+
+func TestHealthCheckRunsOncePerClient(t *testing.T) {
+	var healthChecks atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			// The first check fails, and must not count as done.
+			if healthChecks.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+			return
+		}
+		io.WriteString(w, "{}")
+	}))
+	defer srv.Close()
+
+	client, err := New(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response map[string]any
+	if err := client.Get(t.Context(), "version", &response); err == nil || !strings.Contains(err.Error(), "server not available") {
+		t.Fatalf("Get() error = %v, want server not available", err)
+	}
+	for range 3 {
+		if err := client.Get(t.Context(), "version", &response); err != nil {
+			t.Fatalf("Get() error = %v", err)
+		}
+		if err := client.Post(t.Context(), "deploy", map[string]string{}, &response); err != nil {
+			t.Fatalf("Post() error = %v", err)
+		}
+	}
+	if got := healthChecks.Load(); got != 2 {
+		t.Errorf("health checks = %d, want 2", got)
+	}
+}
+
+func TestRateLimitedRequestsAreRetried(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "image.tar")
+	content := bytes.Repeat([]byte("layer"), 100_000)
+	if err := os.WriteFile(filePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	requests := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests[r.URL.Path]++
+		limited := requests[r.URL.Path] <= 2
+		mu.Unlock()
+		if limited {
+			http.Error(w, "429 Too Many Requests", http.StatusTooManyRequests)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/post":
+			if body, _ := io.ReadAll(r.Body); string(body) != `{"name":"haloy"}` {
+				t.Errorf("POST body = %q", body)
+			}
+		case "/v1/file":
+			file, _, err := r.FormFile("image")
+			if err != nil {
+				t.Errorf("FormFile() error = %v", err)
+				return
+			}
+			if body, _ := io.ReadAll(file); !bytes.Equal(body, content) {
+				t.Errorf("file length = %d, want %d", len(body), len(content))
+			}
+		}
+		io.WriteString(w, "{}")
+	}))
+	defer srv.Close()
+
+	client, err := New(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.rateLimitBackoff = time.Millisecond
+	var response map[string]any
+	if err := client.Get(t.Context(), "get", &response); err != nil {
+		t.Errorf("Get() error = %v", err)
+	}
+	if err := client.Post(t.Context(), "post", map[string]string{"name": "haloy"}, &response); err != nil {
+		t.Errorf("Post() error = %v", err)
+	}
+	if err := client.PostFile(t.Context(), "file", "image", filePath); err != nil {
+		t.Errorf("PostFile() error = %v", err)
+	}
+	for path, got := range requests {
+		if got != 3 {
+			t.Errorf("%s requests = %d, want 3", path, got)
+		}
+	}
+}
+
+func TestRateLimitRetryStops(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			return
+		}
+		requests.Add(1)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	client, err := New(srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.rateLimitBackoff = time.Millisecond
+	if err := client.Get(t.Context(), "version", nil); err == nil || !strings.Contains(err.Error(), "status 429") {
+		t.Errorf("Get() error = %v, want status 429", err)
+	}
+	if got := requests.Load(); got != rateLimitMaxRetries+1 {
+		t.Errorf("requests = %d, want %d", got, rateLimitMaxRetries+1)
+	}
+
+	client.rateLimitBackoff = time.Hour
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := client.Get(ctx, "version", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Get() error = %v, want deadline exceeded", err)
 	}
 }

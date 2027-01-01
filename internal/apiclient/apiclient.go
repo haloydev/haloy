@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/haloydev/haloy/internal/constants"
@@ -28,7 +29,15 @@ type APIClient struct {
 	client   *http.Client
 	baseURL  string
 	apiToken string
+
+	healthy          atomic.Bool   // set once a health check has succeeded
+	rateLimitBackoff time.Duration // first wait after a 429, doubled each retry
 }
+
+const (
+	rateLimitMaxRetries     = 3
+	rateLimitInitialBackoff = time.Second
+)
 
 func New(url, token string) (*APIClient, error) {
 	return NewWithTimeout(url, token, 30*time.Second)
@@ -53,8 +62,9 @@ func NewWithTimeout(url, token string, timeout time.Duration) (*APIClient, error
 				IdleConnTimeout:       90 * time.Second,
 			},
 		},
-		baseURL:  serverUrl,
-		apiToken: token,
+		baseURL:          serverUrl,
+		apiToken:         token,
+		rateLimitBackoff: rateLimitInitialBackoff,
 	}
 
 	return cli, nil
@@ -86,14 +96,57 @@ func (c *APIClient) setAuthHeader(req *http.Request) {
 	}
 }
 
-func (c *APIClient) HealthCheck(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/health", nil)
-	if err != nil {
-		return fmt.Errorf("failed to create health check request: %w", err)
-	}
+// doRetryRateLimited sends the request built by newRequest, and sends it again
+// after a wait if the server answers 429. That is safe for any method: the
+// server's rate limiter rejects a request before its handler runs. newRequest is
+// called for every attempt, so that each one gets a fresh body.
+func (c *APIClient) doRetryRateLimited(ctx context.Context, newRequest func() (*http.Request, error)) (*http.Response, error) {
+	backoff := c.rateLimitBackoff
+	for attempt := 0; ; attempt++ {
+		req, err := newRequest()
+		if err != nil {
+			return nil, err
+		}
+		resp, err := c.client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("failed to send request: %w", err)
+		}
+		if resp.StatusCode != http.StatusTooManyRequests || attempt == rateLimitMaxRetries {
+			return resp, nil
+		}
+		resp.Body.Close()
 
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+	}
+}
+
+// ensureHealthy checks that the server is available, until a check succeeds.
+// Repeating the check before every request would use up the rate limit.
+func (c *APIClient) ensureHealthy(ctx context.Context) error {
+	if c.healthy.Load() {
+		return nil
+	}
+	if err := c.HealthCheck(ctx); err != nil {
+		return fmt.Errorf("server not available at %s: %w", c.baseURL, err)
+	}
+	c.healthy.Store(true)
+	return nil
+}
+
+func (c *APIClient) HealthCheck(ctx context.Context) error {
 	// Health endpoint doesn't require auth
-	resp, err := c.client.Do(req)
+	resp, err := c.doRetryRateLimited(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/health", nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create health check request: %w", err)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return fmt.Errorf("server not reachable: %w", err)
 	}
@@ -107,20 +160,21 @@ func (c *APIClient) HealthCheck(ctx context.Context) error {
 }
 
 func (c *APIClient) Get(ctx context.Context, path string, v any) error {
-	if err := c.HealthCheck(ctx); err != nil {
-		return fmt.Errorf("server not available at %s: %w", c.baseURL, err)
+	if err := c.ensureHealthy(ctx); err != nil {
+		return err
 	}
 
 	url := fmt.Sprintf("%s/v1/%s", c.baseURL, path)
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	resp, err := c.doRetryRateLimited(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create GET request: %w", err)
+		}
+		c.setAuthHeader(req)
+		return req, nil
+	})
 	if err != nil {
-		return fmt.Errorf("failed to create GET request: %w", err)
-	}
-	c.setAuthHeader(req)
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+		return err
 	}
 	defer resp.Body.Close()
 
@@ -144,8 +198,8 @@ func (c *APIClient) Get(ctx context.Context, path string, v any) error {
 }
 
 func (c *APIClient) Post(ctx context.Context, path string, request, response any) error {
-	if err := c.HealthCheck(ctx); err != nil {
-		return fmt.Errorf("server not available at %s: %w", c.baseURL, err)
+	if err := c.ensureHealthy(ctx); err != nil {
+		return err
 	}
 
 	var jsonData []byte
@@ -160,20 +214,21 @@ func (c *APIClient) Post(ctx context.Context, path string, request, response any
 	}
 
 	url := fmt.Sprintf("%s/v1/%s", c.baseURL, path)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
+	resp, err := c.doRetryRateLimited(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(jsonData))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create request: %w", err)
+		}
 
-	// Only set Content-Type if we have a request body
-	if request != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	c.setAuthHeader(req)
-
-	resp, err := c.client.Do(req)
+		// Only set Content-Type if we have a request body
+		if request != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		c.setAuthHeader(req)
+		return req, nil
+	})
 	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+		return err
 	}
 	defer resp.Body.Close()
 
@@ -220,8 +275,8 @@ func (c *APIClient) PostJSON[Resp, Req any](ctx context.Context, path string, re
 // PostFile uploads a file using multipart form data.
 // The multipart body is streamed from disk so large files are never buffered in memory.
 func (c *APIClient) PostFile(ctx context.Context, path, fieldName, filePath string) error {
-	if err := c.HealthCheck(ctx); err != nil {
-		return fmt.Errorf("server not available at %s: %w", c.baseURL, err)
+	if err := c.ensureHealthy(ctx); err != nil {
+		return err
 	}
 
 	file, err := os.Open(filePath)
@@ -247,21 +302,25 @@ func (c *APIClient) PostFile(ctx context.Context, path, fieldName, filePath stri
 		return fmt.Errorf("failed to close multipart writer: %w", err)
 	}
 	header, trailer := framing.Bytes()[:headerLen], framing.Bytes()[headerLen:]
-	body := io.MultiReader(bytes.NewReader(header), file, bytes.NewReader(trailer))
 
 	url := fmt.Sprintf("%s/v1/%s", c.baseURL, path)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, body)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	req.ContentLength = int64(framing.Len()) + info.Size()
+	resp, err := c.doRetryRateLimited(ctx, func() (*http.Request, error) {
+		// Each attempt reads the file through its own offset, as the previous
+		// attempt may still be reading when its response arrives.
+		content := io.NewSectionReader(file, 0, info.Size())
+		body := io.MultiReader(bytes.NewReader(header), content, bytes.NewReader(trailer))
+		req, err := http.NewRequestWithContext(ctx, "POST", url, body)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create request: %w", err)
+		}
+		req.ContentLength = int64(framing.Len()) + info.Size()
 
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	c.setAuthHeader(req)
-
-	resp, err := c.client.Do(req)
+		req.Header.Set("Content-Type", writer.FormDataContentType())
+		c.setAuthHeader(req)
+		return req, nil
+	})
 	if err != nil {
-		return fmt.Errorf("failed to send request: %w", err)
+		return err
 	}
 	defer resp.Body.Close()
 
