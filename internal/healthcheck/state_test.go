@@ -46,15 +46,13 @@ func TestStateTracker_SyncTargets_AddNew(t *testing.T) {
 		t.Error("SyncTargets should return true when adding new targets")
 	}
 
-	all := st.GetAllTargets()
-	if len(all) != 2 {
-		t.Errorf("GetAllTargets returned %d targets, want 2", len(all))
+	if len(st.entries) != 2 {
+		t.Errorf("tracking %d targets, want 2", len(st.entries))
 	}
 
 	// New targets should start as healthy
-	healthy := st.GetHealthyTargets()
-	if len(healthy) != 2 {
-		t.Errorf("GetHealthyTargets returned %d targets, want 2", len(healthy))
+	if _, healthy, _ := st.GetStats(); healthy != 2 {
+		t.Errorf("%d targets are healthy, want 2", healthy)
 	}
 }
 
@@ -78,9 +76,8 @@ func TestStateTracker_SyncTargets_RemoveStale(t *testing.T) {
 		t.Error("SyncTargets should return true when removing targets")
 	}
 
-	all := st.GetAllTargets()
-	if len(all) != 2 {
-		t.Errorf("GetAllTargets returned %d targets, want 2", len(all))
+	if len(st.entries) != 2 {
+		t.Errorf("tracking %d targets, want 2", len(st.entries))
 	}
 
 	// Verify 'b' was removed
@@ -107,12 +104,11 @@ func TestStateTracker_SyncTargets_UpdateExisting(t *testing.T) {
 		t.Error("SyncTargets should return false when only updating target info")
 	}
 
-	targets := st.GetAllTargets()
-	if len(targets) != 1 {
-		t.Fatalf("Expected 1 target, got %d", len(targets))
+	if len(st.entries) != 1 {
+		t.Fatalf("Expected 1 target, got %d", len(st.entries))
 	}
-	if targets[0].IP != "10.0.0.2" {
-		t.Errorf("Target IP = %q, want %q", targets[0].IP, "10.0.0.2")
+	if ip := st.entries["a"].Target.IP; ip != "10.0.0.2" {
+		t.Errorf("Target IP = %q, want %q", ip, "10.0.0.2")
 	}
 }
 

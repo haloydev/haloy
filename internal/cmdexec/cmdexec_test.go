@@ -189,11 +189,12 @@ func TestRunCLICommandWithOptions_NonTerminalDoesNotPrintWaitMessage(t *testing.
 	}
 }
 
-func TestRunCLICommand_ReportsExitStderr(t *testing.T) {
+func TestRunCLICommandWithOptions_ReportsExitStderr(t *testing.T) {
 	t.Setenv("GO_WANT_HELPER_PROCESS", "1")
 
-	_, err := RunCLICommand(
+	_, err := RunCLICommandWithOptions(
 		context.Background(),
+		CLICommandOptions{},
 		helperProcessPath(t),
 		"-test.run=TestHelperProcess",
 		"--",
@@ -201,10 +202,10 @@ func TestRunCLICommand_ReportsExitStderr(t *testing.T) {
 		"boom",
 	)
 	if err == nil {
-		t.Fatal("RunCLICommand() expected error, got nil")
+		t.Fatal("RunCLICommandWithOptions() expected error, got nil")
 	}
 	if !strings.Contains(err.Error(), "command '") || !strings.Contains(err.Error(), "failed: boom") {
-		t.Fatalf("RunCLICommand() error = %q, want stderr detail", err.Error())
+		t.Fatalf("RunCLICommandWithOptions() error = %q, want stderr detail", err.Error())
 	}
 }
 

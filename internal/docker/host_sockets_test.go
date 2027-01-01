@@ -22,7 +22,11 @@ func TestReadHostSockets(t *testing.T) {
 
 	got := make([]string, 0, len(sockets))
 	for _, s := range sockets {
-		got = append(got, s.String())
+		desc := s.local()
+		if s.Remote != "" {
+			desc += "->" + s.Remote
+		}
+		got = append(got, desc)
 	}
 	want := []string{
 		// tcp: listening sockets, the established ssh session and an

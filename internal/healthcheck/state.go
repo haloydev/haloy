@@ -111,20 +111,6 @@ func (st *StateTracker) RecordResult(result Result) (stateChanged bool) {
 	return entry.State != oldState
 }
 
-// GetHealthyTargets returns all targets currently in healthy state.
-func (st *StateTracker) GetHealthyTargets() []Target {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-
-	var healthy []Target
-	for _, entry := range st.entries {
-		if entry.State == StateHealthy {
-			healthy = append(healthy, entry.Target)
-		}
-	}
-	return healthy
-}
-
 // GetUnhealthyTargets returns all targets currently in unhealthy state.
 func (st *StateTracker) GetUnhealthyTargets() []Target {
 	st.mu.RLock()
@@ -137,18 +123,6 @@ func (st *StateTracker) GetUnhealthyTargets() []Target {
 		}
 	}
 	return unhealthy
-}
-
-// GetAllTargets returns all tracked targets regardless of state.
-func (st *StateTracker) GetAllTargets() []Target {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-
-	targets := make([]Target, 0, len(st.entries))
-	for _, entry := range st.entries {
-		targets = append(targets, entry.Target)
-	}
-	return targets
 }
 
 // GetState returns the current state of a target by ID.

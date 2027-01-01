@@ -107,11 +107,6 @@ func RunCLICommandInDir(ctx context.Context, workDir, name string, args ...strin
 	return nil
 }
 
-// RunCLICommand - for direct CLI tool execution (no shell interpretation)
-func RunCLICommand(ctx context.Context, name string, args ...string) (string, error) {
-	return RunCLICommandWithOptions(ctx, CLICommandOptions{}, name, args...)
-}
-
 // RunCLICommandWithOptions executes a CLI command directly and returns captured stdout.
 func RunCLICommandWithOptions(ctx context.Context, opts CLICommandOptions, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)

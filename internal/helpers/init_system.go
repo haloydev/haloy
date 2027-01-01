@@ -45,21 +45,3 @@ func RestartCommand() string {
 		return "/etc/init.d/haloyd restart"
 	}
 }
-
-// RestartServiceArgs returns the command and arguments to restart haloyd
-func RestartServiceArgs() (string, []string) {
-	switch DetectInitSystem() {
-	case InitSystemd:
-		return "systemctl", []string{"restart", "haloyd"}
-	case InitOpenRC:
-		return "rc-service", []string{"haloyd", "restart"}
-	default:
-		return "/etc/init.d/haloyd", []string{"restart"}
-	}
-}
-
-// RestartService executes the service restart command
-func RestartService() error {
-	cmd, args := RestartServiceArgs()
-	return exec.Command(cmd, args...).Run()
-}

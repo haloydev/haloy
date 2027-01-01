@@ -95,7 +95,7 @@ func TestConfigFindRoute(t *testing.T) {
 	}
 }
 
-func TestNextBackend_RoundRobin(t *testing.T) {
+func TestNextBackendIndex_RoundRobin(t *testing.T) {
 	route := &Route{
 		Canonical: "example.com",
 		Backends: []Backend{
@@ -109,9 +109,9 @@ func TestNextBackend_RoundRobin(t *testing.T) {
 	expected := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.1", "10.0.0.2", "10.0.0.3"}
 
 	for i, expectedIP := range expected {
-		backend := route.nextBackend()
+		backend := route.Backends[route.nextBackendIndex()]
 		if backend.IP != expectedIP {
-			t.Errorf("nextBackend() call %d: got IP %s, want %s", i, backend.IP, expectedIP)
+			t.Errorf("nextBackendIndex() call %d: got IP %s, want %s", i, backend.IP, expectedIP)
 		}
 	}
 }
@@ -367,6 +367,15 @@ func countBackendDials(p *Proxy) func() uint32 {
 		return dial(ctx, network, addr)
 	}
 	return dials.Load
+}
+
+// proxyToBackend compiles route's backends and proxies the request to them.
+func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Route, startTime time.Time) {
+	backends := make([]compiledBackend, len(route.Backends))
+	for i, b := range route.Backends {
+		backends[i] = p.newAppBackendProxy(b, route.cloudflare)
+	}
+	p.proxyToCompiledBackend(w, r, &compiledRoute{route: route, backends: backends}, startTime)
 }
 
 func TestProxyToBackend_DialFailover(t *testing.T) {

@@ -125,14 +125,6 @@ func (s *APIServer) applyServerRegistryAuth(targetConfig *config.TargetConfig) e
 	return nil
 }
 
-func (s *APIServer) ListenAndServe(addr string) error {
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
-	}
-	return s.Serve(listener)
-}
-
 // Serve serves the API on listener until Shutdown is called, then returns
 // http.ErrServerClosed. It can be called concurrently with several listeners.
 func (s *APIServer) Serve(listener net.Listener) error {

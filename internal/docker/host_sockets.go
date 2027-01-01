@@ -47,13 +47,6 @@ func (s hostSocket) local() string {
 	return net.JoinHostPort(s.IP.String(), strconv.Itoa(s.Port)) + "/" + s.Protocol
 }
 
-func (s hostSocket) String() string {
-	if s.Remote != "" {
-		return s.local() + "->" + s.Remote
-	}
-	return s.local()
-}
-
 // holder describes what holds the port, for error messages.
 func (s hostSocket) holder() string {
 	switch {

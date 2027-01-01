@@ -168,13 +168,3 @@ func (m *HealthMonitor) logStateChange(result Result) {
 			"error", errMsg)
 	}
 }
-
-// GetHealthyTargets returns the current list of healthy targets.
-func (m *HealthMonitor) GetHealthyTargets() []Target {
-	return m.stateTracker.GetHealthyTargets()
-}
-
-// GetStats returns current health statistics.
-func (m *HealthMonitor) GetStats() (total, healthy, unhealthy int) {
-	return m.stateTracker.GetStats()
-}

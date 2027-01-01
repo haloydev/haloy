@@ -47,17 +47,6 @@ const (
 	StateUnhealthy                    // Target is unhealthy and not receiving traffic
 )
 
-func (s TargetState) String() string {
-	switch s {
-	case StateHealthy:
-		return "healthy"
-	case StateUnhealthy:
-		return "unhealthy"
-	default:
-		return "unknown"
-	}
-}
-
 // TargetProvider is an interface for getting health check targets.
 type TargetProvider interface {
 	GetHealthCheckTargets() []Target

@@ -215,7 +215,7 @@ func TestHealthMonitor_DetectsRecovery(t *testing.T) {
 		monitor.Start()
 
 		waitForCondition(t, 2*time.Second, func() bool {
-			_, healthyCount, unhealthyCount := monitor.GetStats()
+			_, healthyCount, unhealthyCount := monitor.stateTracker.GetStats()
 			return healthyCount == 0 && unhealthyCount == 1
 		}, "backend did not become unhealthy before recovery phase")
 
@@ -285,7 +285,8 @@ func TestHealthMonitor_DynamicTargets(t *testing.T) {
 		monitor.Start()
 
 		waitForCondition(t, 2*time.Second, func() bool {
-			return len(monitor.GetHealthyTargets()) == 1
+			_, healthy, _ := monitor.stateTracker.GetStats()
+			return healthy == 1
 		}, "initial target did not become healthy within timeout")
 
 		// Add a new target
@@ -295,15 +296,16 @@ func TestHealthMonitor_DynamicTargets(t *testing.T) {
 		})
 
 		waitForCondition(t, 2*time.Second, func() bool {
-			return len(monitor.GetHealthyTargets()) == 2
+			_, healthy, _ := monitor.stateTracker.GetStats()
+			return healthy == 2
 		}, "new dynamic target did not become healthy within timeout")
 
-		healthy := monitor.GetHealthyTargets()
+		_, healthy, _ := monitor.stateTracker.GetStats()
 
 		monitor.Stop()
 
-		if len(healthy) != 2 {
-			t.Errorf("GetHealthyTargets returned %d targets after adding, want 2", len(healthy))
+		if healthy != 2 {
+			t.Errorf("%d targets are healthy after adding, want 2", healthy)
 		}
 	})
 }

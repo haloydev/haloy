@@ -52,10 +52,6 @@ func (r *Route) nextBackendIndex() int {
 	return int(index) % len(r.Backends)
 }
 
-func (r *Route) nextBackend() Backend {
-	return r.Backends[r.nextBackendIndex()]
-}
-
 // Config is an immutable, validated routing snapshot. Build one with
 // RouteBuilder; the zero value routes nothing.
 type Config struct {
@@ -789,18 +785,10 @@ func (p *Proxy) putAttemptWriter(pw *proxyAttemptWriter) {
 	p.attemptWriterPool.Put(pw)
 }
 
-// proxyToBackend proxies the request to one of the route's backends. If the
-// dial fails and the route has other backends, the request is retried once on
-// the next backend; a dial error means no bytes were sent, so the request is
+// proxyToCompiledBackend proxies the request to one of the route's backends. If
+// the dial fails and the route has other backends, the request is retried once
+// on the next backend; a dial error means no bytes were sent, so the request is
 // safe to replay.
-func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Route, startTime time.Time) {
-	backends := make([]compiledBackend, len(route.Backends))
-	for i, b := range route.Backends {
-		backends[i] = p.newAppBackendProxy(b, route.cloudflare)
-	}
-	p.proxyToCompiledBackend(w, r, &compiledRoute{route: route, backends: backends}, startTime)
-}
-
 func (p *Proxy) proxyToCompiledBackend(w http.ResponseWriter, r *http.Request, cr *compiledRoute, startTime time.Time) {
 	r, body := p.newProxiedBody(w, r)
 

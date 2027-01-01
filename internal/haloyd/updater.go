@@ -90,19 +90,6 @@ const (
 	TriggerPeriodicRefresh                       // Periodic refresh (e.g., every 5 minutes)
 )
 
-func (r TriggerReason) String() string {
-	switch r {
-	case TriggerReasonInitial:
-		return "initial update"
-	case TriggerReasonAppUpdated:
-		return "app updated"
-	case TriggerPeriodicRefresh:
-		return "periodic refresh"
-	default:
-		return "unknown"
-	}
-}
-
 // UpdateResult contains information about the update operation.
 type UpdateResult struct {
 	// FailedContainers contains containers that failed discovery or health check.
