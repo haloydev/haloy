@@ -14,6 +14,7 @@ import (
 )
 
 // AssembleImageTar creates a docker-loadable tar from cached layers
+// The caller should mark the layers as used first, see TouchImageLayers.
 // Returns the path to the temporary tar file (caller must clean up)
 func (s *LayerStore) AssembleImageTar(req apitypes.ImageAssembleRequest) (string, error) {
 	tempDir, err := config.EnsureImageTempDir()
@@ -94,17 +95,6 @@ func (s *LayerStore) AssembleImageTar(req apitypes.ImageAssembleRequest) (string
 				return "", fmt.Errorf("failed to write json for layer %s: %w", digest, err)
 			}
 		}
-	}
-
-	// Touch all layers to update last_used_at
-	var digests []string
-	for _, layerPath := range req.Manifest.Layers {
-		digest, _ := extractDigestFromLayerPath(layerPath)
-		digests = append(digests, digest)
-	}
-	if err := s.TouchLayers(digests); err != nil {
-		// Non-fatal, just log
-		fmt.Printf("Warning: failed to touch layers: %v\n", err)
 	}
 
 	// Record diff IDs so prune can match stored blobs against live images even

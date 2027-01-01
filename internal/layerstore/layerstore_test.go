@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/haloydev/haloy/internal/apitypes"
 	"github.com/haloydev/haloy/internal/constants"
@@ -225,7 +227,7 @@ func TestGetLayerPathRejectsTraversalDigest(t *testing.T) {
 	}
 }
 
-func TestDeleteLayerRejectsTraversalDigest(t *testing.T) {
+func TestDeleteLayerIfUnusedRejectsTraversalDigest(t *testing.T) {
 	store, dataDir := newTestStore(t)
 
 	outsideDir := filepath.Join(filepath.Dir(dataDir), "precious")
@@ -233,8 +235,8 @@ func TestDeleteLayerRejectsTraversalDigest(t *testing.T) {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
 
-	if err := store.DeleteLayer("sha256:../../precious"); err == nil {
-		t.Error("DeleteLayer() with traversal digest = nil, want error")
+	if _, err := store.deleteLayerIfUnused("sha256:../../precious", time.Now()); err == nil {
+		t.Error("deleteLayerIfUnused() with traversal digest = nil, want error")
 	}
 	if _, err := os.Stat(outsideDir); err != nil {
 		t.Errorf("traversal digest deleted path outside the store: %v", err)
@@ -286,5 +288,75 @@ func TestGetLayerPathRejectsEscapingSymlink(t *testing.T) {
 
 	if _, err := store.GetLayerPath(digest); err == nil {
 		t.Fatal("GetLayerPath() followed symlink escaping layerstore root, want error")
+	}
+}
+
+func TestDeleteLayerIfUnused(t *testing.T) {
+	const content = "layer content"
+	digest := digestFor([]byte(content))
+	layerPath := "blobs/sha256/" + strings.TrimPrefix(digest, "sha256:")
+
+	tests := map[string]struct {
+		use         func(*LayerStore) error
+		wantDeleted bool
+	}{
+		"unused":             {use: func(*LayerStore) error { return nil }, wantDeleted: true},
+		"reported as cached": {use: func(s *LayerStore) error { _, _, err := s.HasLayers([]string{digest}); return err }},
+		"being assembled":    {use: func(s *LayerStore) error { return s.TouchImageLayers([]string{layerPath}) }},
+		"uploaded again": {use: func(s *LayerStore) error {
+			_, err := s.StoreLayer(digest, strings.NewReader(content))
+			return err
+		}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			store, _ := newTestStore(t)
+			if _, err := store.StoreLayer(digest, strings.NewReader(content)); err != nil {
+				t.Fatalf("StoreLayer() error = %v", err)
+			}
+			if _, err := store.db.Exec(`UPDATE layers SET last_used_at = ?`, time.Now().Add(-2*time.Hour)); err != nil {
+				t.Fatalf("backdate layer: %v", err)
+			}
+
+			// The layer is used after prune listed it as stale.
+			if err := tt.use(store); err != nil {
+				t.Fatalf("use layer: %v", err)
+			}
+			deleted, err := store.deleteLayerIfUnused(digest, time.Now().Add(-time.Hour))
+			if err != nil || deleted != tt.wantDeleted {
+				t.Fatalf("deleteLayerIfUnused() = %v, %v, want %v", deleted, err, tt.wantDeleted)
+			}
+			if _, err := store.GetLayerPath(digest); (err != nil) != tt.wantDeleted {
+				t.Errorf("GetLayerPath() error = %v, want deleted %v", err, tt.wantDeleted)
+			}
+		})
+	}
+}
+
+// readerFunc runs a hook in the middle of an upload.
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestPruneDuringUploadKeepsUpload(t *testing.T) {
+	const content = "layer content"
+	digest := digestFor([]byte(content))
+	store, _ := newTestStore(t)
+	if _, err := store.StoreLayer(digest, strings.NewReader(content)); err != nil {
+		t.Fatalf("StoreLayer() error = %v", err)
+	}
+
+	pruneOnce := readerFunc(func([]byte) (int, error) {
+		deleted, err := store.deleteLayerIfUnused(digest, time.Now().Add(time.Hour))
+		if err != nil || !deleted {
+			t.Errorf("deleteLayerIfUnused() = %v, %v, want true", deleted, err)
+		}
+		return 0, io.EOF
+	})
+	if _, err := store.StoreLayer(digest, io.MultiReader(pruneOnce, strings.NewReader(content))); err != nil {
+		t.Fatalf("StoreLayer() during prune error = %v", err)
+	}
+	if _, exists, err := store.HasLayers([]string{digest}); err != nil || len(exists) != 1 {
+		t.Errorf("HasLayers() exists = %v, %v, want the uploaded layer", exists, err)
 	}
 }

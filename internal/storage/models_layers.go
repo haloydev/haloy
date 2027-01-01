@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -116,6 +118,18 @@ func (db *DB) LayerSizes(digests []string) (map[string]int64, error) {
 		return nil, fmt.Errorf("failed to check layers: %w", err)
 	}
 	return sizes, nil
+}
+
+// LayerLastUsed returns when a layer was last used and whether it has a record.
+func (db *DB) LayerLastUsed(digest string) (lastUsed time.Time, found bool, err error) {
+	err = db.QueryRow(`SELECT last_used_at FROM layers WHERE digest = ?`, digest).Scan(&lastUsed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("failed to read layer usage: %w", err)
+	}
+	return lastUsed, true, nil
 }
 
 // TouchLayer updates the last_used_at timestamp

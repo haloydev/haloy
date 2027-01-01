@@ -45,7 +45,7 @@ func TestHandleImageUpload_InsufficientDiskSpaceReturns507(t *testing.T) {
 }
 
 func TestHandleImageAssemble_InsufficientDiskSpaceReturns507(t *testing.T) {
-	s := newTestAPIServerForImages()
+	s := newTestAPIServerWithDB(t)
 	s.assembleDiskSpaceCheck = func(context.Context, apitypes.ImageAssembleRequest) error {
 		return &insufficientDiskSpaceError{
 			Path:           "/var/lib/docker",

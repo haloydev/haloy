@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/haloydev/haloy/internal/config"
@@ -31,6 +33,16 @@ func ValidateDigest(digest string) error {
 	}
 	return nil
 }
+
+const (
+	layerFileName     = "layer.tar"
+	layerTempFileGlob = "layer-*.tar.tmp"
+)
+
+// storeMu keeps pruning from deleting a layer while a request checks or stores
+// it. It is package-level because each request creates its own LayerStore for the
+// same directory. Never hold it while receiving or copying layer content.
+var storeMu sync.Mutex
 
 // LayerStore manages content-addressable layer storage on the filesystem
 type LayerStore struct {
@@ -58,8 +70,12 @@ func New(db *storage.DB) (*LayerStore, error) {
 
 // HasLayers checks multiple digests and returns which exist and which are missing.
 // A layer whose file is gone or has the wrong size counts as missing, so clients
-// upload it again and replace the damaged copy.
+// upload it again and replace the damaged copy. Existing layers are marked as
+// used, which keeps them from being pruned before the image is assembled.
 func (s *LayerStore) HasLayers(digests []string) (missing, exists []string, err error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
 	sizes, err := s.db.LayerSizes(digests)
 	if err != nil {
 		return nil, nil, err
@@ -79,13 +95,16 @@ func (s *LayerStore) HasLayers(digests []string) (missing, exists []string, err 
 			missing = append(missing, digest)
 		}
 	}
+	if err := s.db.TouchLayers(exists); err != nil {
+		slog.Warn("Failed to mark cached layers as used", "error", err)
+	}
 	return missing, exists, nil
 }
 
 // layerFileIntact reports whether the stored file for digest is a regular file
 // of the recorded size. It does not read the content.
 func layerFileIntact(root *os.Root, digest string, size int64) bool {
-	info, err := root.Stat(filepath.Join(strings.TrimPrefix(digest, "sha256:"), "layer.tar"))
+	info, err := root.Stat(filepath.Join(strings.TrimPrefix(digest, "sha256:"), layerFileName))
 	return err == nil && info.Mode().IsRegular() && info.Size() == size
 }
 
@@ -114,16 +133,12 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 	}
 	defer root.Close()
 
-	if err := root.MkdirAll(expectedHash, constants.ModeDirPrivate); err != nil {
-		return 0, fmt.Errorf("failed to create layer directory: %w", err)
-	}
+	layerRel := filepath.Join(expectedHash, layerFileName)
+	tempRel := filepath.Join(expectedHash, strings.Replace(layerTempFileGlob, "*", rand.Text(), 1))
 
-	layerRel := filepath.Join(expectedHash, "layer.tar")
-	tempRel := filepath.Join(expectedHash, "layer-"+rand.Text()+".tar.tmp")
-
-	tempFile, err := root.OpenFile(tempRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	tempFile, err := createLayerTempFile(root, expectedHash, tempRel)
 	if err != nil {
-		return 0, fmt.Errorf("failed to create temporary file: %w", err)
+		return 0, err
 	}
 	defer func() {
 		tempFile.Close()
@@ -152,6 +167,9 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 		return 0, fmt.Errorf("failed to close temporary file: %w", err)
 	}
 
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
 	if err := root.Rename(tempRel, layerRel); err != nil {
 		return 0, fmt.Errorf("failed to rename layer file: %w", err)
 	}
@@ -176,6 +194,22 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 	return size, nil
 }
 
+// createLayerTempFile creates the layer directory and a temporary file in it. The
+// file keeps the directory from being removed by a concurrent prune.
+func createLayerTempFile(root *os.Root, dir, name string) (*os.File, error) {
+	storeMu.Lock()
+	defer storeMu.Unlock()
+
+	if err := root.MkdirAll(dir, constants.ModeDirPrivate); err != nil {
+		return nil, fmt.Errorf("failed to create layer directory: %w", err)
+	}
+	file, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create temporary file: %w", err)
+	}
+	return file, nil
+}
+
 // GetLayerPath returns the filesystem path for a layer
 func (s *LayerStore) GetLayerPath(digest string) (string, error) {
 	if err := ValidateDigest(digest); err != nil {
@@ -189,7 +223,7 @@ func (s *LayerStore) GetLayerPath(digest string) (string, error) {
 	defer root.Close()
 
 	hash := strings.TrimPrefix(digest, "sha256:")
-	layerRel := filepath.Join(hash, "layer.tar")
+	layerRel := filepath.Join(hash, layerFileName)
 
 	if _, err := root.Stat(layerRel); err != nil {
 		if os.IsNotExist(err) {
@@ -201,34 +235,58 @@ func (s *LayerStore) GetLayerPath(digest string) (string, error) {
 	return filepath.Join(s.basePath, layerRel), nil
 }
 
-// TouchLayers updates the last_used_at timestamp for multiple layers
-func (s *LayerStore) TouchLayers(digests []string) error {
+// TouchImageLayers marks the layers of an image manifest as used, so they are not
+// pruned while the image is assembled. Invalid paths are ignored here and
+// rejected during assembly.
+func (s *LayerStore) TouchImageLayers(layerPaths []string) error {
+	digests := make([]string, 0, len(layerPaths))
+	for _, layerPath := range layerPaths {
+		if digest, err := extractDigestFromLayerPath(layerPath); err == nil {
+			digests = append(digests, digest)
+		}
+	}
+
+	storeMu.Lock()
+	defer storeMu.Unlock()
 	return s.db.TouchLayers(digests)
 }
 
-// DeleteLayer removes a layer from storage and database
-func (s *LayerStore) DeleteLayer(digest string) error {
+// deleteLayerIfUnused removes a layer from storage and database unless it was
+// used after cutoff. It reports whether the layer was deleted.
+func (s *LayerStore) deleteLayerIfUnused(digest string, cutoff time.Time) (bool, error) {
 	if err := ValidateDigest(digest); err != nil {
-		return err
+		return false, err
 	}
 
 	root, err := os.OpenRoot(s.basePath)
 	if err != nil {
-		return fmt.Errorf("failed to open layers directory: %w", err)
+		return false, fmt.Errorf("failed to open layers directory: %w", err)
 	}
 	defer root.Close()
 
-	hash := strings.TrimPrefix(digest, "sha256:")
+	storeMu.Lock()
+	defer storeMu.Unlock()
 
-	// Remove the files first: if either step fails, the remaining record lets the
-	// next prune retry, and HasLayers reports the layer as missing meanwhile.
-	if err := root.RemoveAll(hash); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove layer directory: %w", err)
+	// The caller's list of layers may be outdated by now.
+	lastUsed, found, err := s.db.LayerLastUsed(digest)
+	if err != nil {
+		return false, err
 	}
+	if !found || lastUsed.After(cutoff) {
+		return false, nil
+	}
+
+	// Remove the file first: if either step fails, the remaining record lets the
+	// next prune retry, and HasLayers reports the layer as missing meanwhile.
+	hash := strings.TrimPrefix(digest, "sha256:")
+	if err := root.Remove(filepath.Join(hash, layerFileName)); err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("failed to remove layer file: %w", err)
+	}
+	// Fails if another upload of this layer has a temporary file here; keep it.
+	_ = root.Remove(hash)
 
 	if err := s.db.DeleteLayer(digest); err != nil {
-		return fmt.Errorf("failed to remove layer from database: %w", err)
+		return false, fmt.Errorf("failed to remove layer from database: %w", err)
 	}
-
-	return nil
+	return true, nil
 }

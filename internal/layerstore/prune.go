@@ -70,8 +70,12 @@ func PruneUnusedLayers(ctx context.Context, db *storage.DB, logger *slog.Logger)
 		if layer.LastUsedAt.After(cutoff) {
 			continue
 		}
-		if err := store.DeleteLayer(layer.Digest); err != nil {
+		deleted, err := store.deleteLayerIfUnused(layer.Digest, cutoff)
+		if err != nil {
 			logger.Warn("Failed to delete layer", "digest", layer.Digest, "error", err)
+			continue
+		}
+		if !deleted {
 			continue
 		}
 		pruned++

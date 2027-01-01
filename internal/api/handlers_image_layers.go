@@ -46,14 +46,6 @@ func (s *APIServer) handleLayerCheck() http.HandlerFunc {
 			return
 		}
 
-		// Refresh last_used_at so layers reported as cached are not pruned
-		// between this check and the assemble request.
-		if len(exists) > 0 {
-			if err := store.TouchLayers(exists); err != nil {
-				logging.NewLogger(s.logLevel, s.logBroker).Warn("Failed to touch cached layers", "error", err)
-			}
-		}
-
 		resp := apitypes.LayerCheckResponse{
 			Missing: missing,
 			Exists:  exists,
@@ -137,16 +129,22 @@ func (s *APIServer) handleImageAssemble() http.HandlerFunc {
 			return
 		}
 
+		store, err := layerstore.New(s.db)
+		if err != nil {
+			http.Error(w, "Failed to initialize layer store", http.StatusInternalServerError)
+			return
+		}
+
+		// The disk space check below may prune, and slow uploads can outlast the
+		// time layers are protected after being checked or stored.
+		if err := store.TouchImageLayers(req.Manifest.Layers); err != nil {
+			logging.NewLogger(s.logLevel, s.logBroker).Warn("Failed to mark image layers as used", "error", err)
+		}
+
 		if err := s.ensureDiskSpaceOrPruneLayers(r.Context(), func() error {
 			return s.ensureAssembleDiskSpace(r.Context(), req)
 		}); err != nil {
 			writeImageHandlerError(w, "Failed disk space preflight", err)
-			return
-		}
-
-		store, err := layerstore.New(s.db)
-		if err != nil {
-			http.Error(w, "Failed to initialize layer store", http.StatusInternalServerError)
 			return
 		}
 
