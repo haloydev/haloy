@@ -10,50 +10,26 @@ import (
 	"strings"
 
 	"github.com/haloydev/haloy/internal/apitypes"
-	"github.com/haloydev/haloy/internal/config"
 )
 
-// AssembleImageTar creates a docker-loadable tar from cached layers
+// WriteImageTar streams a docker-loadable tar from cached layers to w.
 // The caller should mark the layers as used first, see TouchImageLayers.
-// Returns the path to the temporary tar file (caller must clean up)
-func (s *LayerStore) AssembleImageTar(req apitypes.ImageAssembleRequest) (string, error) {
-	tempDir, err := config.EnsureImageTempDir()
-	if err != nil {
-		return "", fmt.Errorf("failed to prepare temporary directory: %w", err)
-	}
-
-	// Create temporary file for the assembled tar
-	tempFile, err := os.CreateTemp(tempDir, config.AssembledImageTempGlob)
-	if err != nil {
-		return "", fmt.Errorf("failed to create temporary file: %w", err)
-	}
-	tempPath := tempFile.Name()
-
-	// If we fail, clean up
-	success := false
-	defer func() {
-		tempFile.Close()
-		if !success {
-			os.Remove(tempPath)
-		}
-	}()
-
-	tw := tar.NewWriter(tempFile)
-	defer tw.Close()
+func (s *LayerStore) WriteImageTar(w io.Writer, req apitypes.ImageAssembleRequest) error {
+	tw := tar.NewWriter(w)
 
 	// Wrap the single manifest entry in an array (docker save format)
 	manifestJSON, err := json.Marshal([]apitypes.ImageManifestEntry{req.Manifest})
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal manifest: %w", err)
+		return fmt.Errorf("failed to marshal manifest: %w", err)
 	}
 	if err := writeToTar(tw, "manifest.json", manifestJSON); err != nil {
-		return "", fmt.Errorf("failed to write manifest.json: %w", err)
+		return fmt.Errorf("failed to write manifest.json: %w", err)
 	}
 
 	// The config path is specified in the manifest (e.g., "sha256:abc123.json" or "abc123.json")
 	configPath := req.Manifest.Config
 	if err := writeToTar(tw, configPath, req.Config); err != nil {
-		return "", fmt.Errorf("failed to write config: %w", err)
+		return fmt.Errorf("failed to write config: %w", err)
 	}
 
 	// The manifest.Layers contains paths like "<digest>/layer.tar"
@@ -62,19 +38,19 @@ func (s *LayerStore) AssembleImageTar(req apitypes.ImageAssembleRequest) (string
 		// Format is typically "sha256:abc123/layer.tar" or just "abc123/layer.tar"
 		digest, err := extractDigestFromLayerPath(layerPath)
 		if err != nil {
-			return "", fmt.Errorf("failed to parse layer path %s: %w", layerPath, err)
+			return fmt.Errorf("failed to parse layer path %s: %w", layerPath, err)
 		}
 		if err := ValidateDigest(digest); err != nil {
-			return "", fmt.Errorf("invalid layer path %s: %w", layerPath, err)
+			return fmt.Errorf("invalid layer path %s: %w", layerPath, err)
 		}
 
 		storedLayerPath, err := s.GetLayerPath(digest)
 		if err != nil {
-			return "", fmt.Errorf("layer not found: %s: %w", digest, err)
+			return fmt.Errorf("layer not found: %s: %w", digest, err)
 		}
 
 		if err := copyFileToTar(tw, layerPath, storedLayerPath); err != nil {
-			return "", fmt.Errorf("failed to copy layer %s: %w", digest, err)
+			return fmt.Errorf("failed to copy layer %s: %w", digest, err)
 		}
 
 		// Legacy-format layer directories need VERSION and json companion files.
@@ -84,7 +60,7 @@ func (s *LayerStore) AssembleImageTar(req apitypes.ImageAssembleRequest) (string
 			layerDir := filepath.Dir(layerPath)
 			versionPath := filepath.Join(layerDir, "VERSION")
 			if err := writeToTar(tw, versionPath, []byte("1.0")); err != nil {
-				return "", fmt.Errorf("failed to write VERSION for layer %s: %w", digest, err)
+				return fmt.Errorf("failed to write VERSION for layer %s: %w", digest, err)
 			}
 
 			// Write minimal json file for this layer directory
@@ -92,9 +68,13 @@ func (s *LayerStore) AssembleImageTar(req apitypes.ImageAssembleRequest) (string
 			layerJSONPath := filepath.Join(layerDir, "json")
 			layerJSON := fmt.Sprintf(`{"id":"%s"}`, strings.TrimSuffix(filepath.Base(layerDir), "/"))
 			if err := writeToTar(tw, layerJSONPath, []byte(layerJSON)); err != nil {
-				return "", fmt.Errorf("failed to write json for layer %s: %w", digest, err)
+				return fmt.Errorf("failed to write json for layer %s: %w", digest, err)
 			}
 		}
+	}
+
+	if err := tw.Close(); err != nil {
+		return fmt.Errorf("failed to close tar writer: %w", err)
 	}
 
 	// Record diff IDs so prune can match stored blobs against live images even
@@ -106,16 +86,7 @@ func (s *LayerStore) AssembleImageTar(req apitypes.ImageAssembleRequest) (string
 		}
 	}
 
-	if err := tw.Close(); err != nil {
-		return "", fmt.Errorf("failed to close tar writer: %w", err)
-	}
-
-	if err := tempFile.Close(); err != nil {
-		return "", fmt.Errorf("failed to close temp file: %w", err)
-	}
-
-	success = true
-	return tempPath, nil
+	return nil
 }
 
 // diffIDsByDigest maps each layer's blob digest to its diff ID using the image

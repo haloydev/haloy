@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/haloydev/haloy/internal/apitypes"
-	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/constants"
 	"github.com/moby/moby/api/types/system"
 	"github.com/moby/moby/client"
@@ -55,65 +54,62 @@ func (f fakeLayerStore) GetLayerPath(digest string) (string, error) {
 	return path, nil
 }
 
-func TestEnsureDiskSpaceForUpload_SameFilesystemCountsTempAndDockerTogether(t *testing.T) {
-	tempDir, err := config.ImageTempDirPath()
-	if err != nil {
-		t.Fatalf("ImageTempDirPath error = %v", err)
-	}
+func TestEnsureDiskSpaceForUpload_OnlyChecksDocker(t *testing.T) {
 	dockerRoot := "/var/lib/docker"
 	uploadSize := uint64(1024)
-	requiredBytes := uploadSize*2 + constants.DefaultImageDiskReserve
-
-	err = ensureDiskSpaceForUploadWithDocker(
-		context.Background(),
-		fakeDockerInfoClient{rootDir: dockerRoot},
-		fakeDiskSpaceProbe{infos: map[string]filesystemInfo{
-			tempDir:    {Path: tempDir, AvailableBytes: requiredBytes - 1, DeviceID: 7},
-			dockerRoot: {Path: dockerRoot, AvailableBytes: requiredBytes - 1, DeviceID: 7},
-		}},
-		uploadSize,
-	)
-	if err == nil {
-		t.Fatal("expected insufficient disk space error")
+	requiredBytes := 2*uploadSize + constants.DefaultImageDiskReserve
+	check := func(available uint64) error {
+		return ensureDiskSpaceForUploadWithDocker(
+			t.Context(),
+			fakeDockerInfoClient{rootDir: dockerRoot},
+			fakeDiskSpaceProbe{infos: map[string]filesystemInfo{
+				dockerRoot: {Path: dockerRoot, AvailableBytes: available, DeviceID: 7},
+			}},
+			uploadSize,
+		)
 	}
-
+	if err := check(requiredBytes); err != nil {
+		t.Fatalf("expected room for a streamed upload: %v", err)
+	}
+	err := check(requiredBytes - 1)
 	diskErr, ok := errors.AsType[*insufficientDiskSpaceError](err)
-	if !strings.Contains(err.Error(), "insufficient disk space") || !ok {
-		t.Fatalf("err = %v, want insufficient disk space error", err)
-	}
-	if diskErr.RequiredBytes != requiredBytes {
-		t.Fatalf("required bytes = %d, want %d", diskErr.RequiredBytes, requiredBytes)
+	if !ok || diskErr.Path != dockerRoot || diskErr.RequiredBytes != requiredBytes {
+		t.Fatalf("err = %v, want insufficient space on %s for %d bytes", err, dockerRoot, requiredBytes)
 	}
 }
 
-func TestEnsureDiskSpaceForUpload_DifferentFilesystemsChecksSeparately(t *testing.T) {
-	tempDir, err := config.ImageTempDirPath()
+func TestLayeredUploadDiskSpace_MissingLayersAndDockerLoad(t *testing.T) {
+	layerDir, err := layerStoragePath()
 	if err != nil {
-		t.Fatalf("ImageTempDirPath error = %v", err)
+		t.Fatal(err)
 	}
-	dockerRoot := "/var/lib/docker"
-	uploadSize := uint64(2048)
-	requiredBytes := uploadSize + constants.DefaultImageDiskReserve
-
-	err = ensureDiskSpaceForUploadWithDocker(
-		context.Background(),
-		fakeDockerInfoClient{rootDir: dockerRoot},
-		fakeDiskSpaceProbe{infos: map[string]filesystemInfo{
-			tempDir:    {Path: tempDir, AvailableBytes: requiredBytes + 1, DeviceID: 1},
-			dockerRoot: {Path: dockerRoot, AvailableBytes: requiredBytes - 1, DeviceID: 2},
-		}},
-		uploadSize,
+	const (
+		dockerRoot = "/var/lib/docker"
+		reserve    = constants.DefaultImageDiskReserve
+		missing    = 1024
+		image      = 4096
 	)
-	if err == nil {
-		t.Fatal("expected insufficient disk space error")
-	}
-
-	diskErr, ok := errors.AsType[*insufficientDiskSpaceError](err)
-	if !ok {
-		t.Fatalf("err = %v, want insufficient disk space error", err)
-	}
-	if diskErr.Path != dockerRoot {
-		t.Fatalf("path = %s, want %s", diskErr.Path, dockerRoot)
+	for _, tt := range []struct {
+		name                  string
+		layerDevice           uint64
+		layerFree, dockerFree uint64
+		wantPath              string
+		wantRequired          uint64
+	}{
+		{"shared filesystem", 1, reserve + missing + 2*image, reserve + missing + 2*image, layerDir, reserve + missing + 2*image},
+		{"limited cache", 2, reserve + missing, reserve + 2*image + 1, layerDir, reserve + missing},
+		{"limited Docker", 2, reserve + missing + 1, reserve + 2*image, dockerRoot, reserve + 2*image},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := checkDiskSpaceForUploadWithDocker(t.Context(), fakeDockerInfoClient{rootDir: dockerRoot},
+				fakeDiskSpaceProbe{infos: map[string]filesystemInfo{
+					layerDir:   {Path: layerDir, AvailableBytes: tt.layerFree, DeviceID: tt.layerDevice},
+					dockerRoot: {Path: dockerRoot, AvailableBytes: tt.dockerFree, DeviceID: 1},
+				}}, missing, image)
+			if err != nil || !result.OK || result.Path != tt.wantPath || result.RequiredBytes != tt.wantRequired {
+				t.Fatalf("got %+v, %v, want %d bytes on %s", result, err, tt.wantRequired, tt.wantPath)
+			}
+		})
 	}
 }
 
@@ -179,24 +175,20 @@ func TestEnsureDiskSpaceForAssemble_UsesEstimatedTarSize(t *testing.T) {
 		t.Fatalf("estimateAssembledImageTarSize error = %v", err)
 	}
 
-	tempDirPath, err := config.ImageTempDirPath()
-	if err != nil {
-		t.Fatalf("ImageTempDirPath error = %v", err)
-	}
-
 	dockerRoot := "/var/lib/docker"
+	requiredBytes := 2*estimatedBytes + constants.DefaultImageDiskReserve
 	err = ensureDiskSpaceForAssembleWithDocker(
-		context.Background(),
+		t.Context(),
 		fakeDockerInfoClient{rootDir: dockerRoot},
 		fakeDiskSpaceProbe{infos: map[string]filesystemInfo{
-			tempDirPath: {Path: tempDirPath, AvailableBytes: estimatedBytes + constants.DefaultImageDiskReserve + 1, DeviceID: 1},
-			dockerRoot:  {Path: dockerRoot, AvailableBytes: estimatedBytes + constants.DefaultImageDiskReserve - 1, DeviceID: 2},
+			dockerRoot: {Path: dockerRoot, AvailableBytes: requiredBytes - 1, DeviceID: 2},
 		}},
 		store,
 		req,
 	)
-	if err == nil {
-		t.Fatal("expected insufficient disk space error")
+	diskErr, ok := errors.AsType[*insufficientDiskSpaceError](err)
+	if !ok || diskErr.RequiredBytes != requiredBytes {
+		t.Fatalf("err = %v, want insufficient space for %d bytes", err, requiredBytes)
 	}
 }
 

@@ -166,7 +166,7 @@ func ensureDiskSpaceForUpload(ctx context.Context, probe diskSpaceProbe, uploadS
 }
 
 func ensureDiskSpaceForUploadWithDocker(ctx context.Context, cli dockerInfoProvider, probe diskSpaceProbe, uploadSize uint64) error {
-	result, err := checkDiskSpaceForUploadWithDocker(ctx, cli, probe, uploadSize)
+	result, err := checkDiskSpaceForUploadWithDocker(ctx, cli, probe, 0, uploadSize)
 	if err != nil {
 		return err
 	}
@@ -179,7 +179,7 @@ func ensureDiskSpaceForLayerUpload(ctx context.Context, probe diskSpaceProbe, up
 		return nil
 	}
 
-	result, err := checkDiskSpaceForLayeredUpload(ctx, probe, uint64(uploadSize), 0)
+	result, err := checkDiskSpaceForUpload(ctx, probe, uint64(uploadSize), 0)
 	if err != nil {
 		return err
 	}
@@ -203,26 +203,21 @@ func ensureDiskSpaceForAssembleWithDocker(ctx context.Context, cli dockerInfoPro
 		return err
 	}
 
-	result, err := checkDiskSpaceForLayeredUploadWithDocker(ctx, cli, probe, 0, estimatedTarBytes)
-	if err != nil {
-		return err
-	}
-
-	return result.Err()
+	return ensureDiskSpaceForUploadWithDocker(ctx, cli, probe, estimatedTarBytes)
 }
 
-func checkDiskSpaceForUpload(ctx context.Context, probe diskSpaceProbe, uploadSize uint64) (diskSpaceCheckResult, error) {
+func checkDiskSpaceForUpload(ctx context.Context, probe diskSpaceProbe, layerUploadBytes, imageBytes uint64) (diskSpaceCheckResult, error) {
 	cli, err := docker.NewClient(ctx)
 	if err != nil {
 		return diskSpaceCheckResult{}, fmt.Errorf("create Docker client: %w", err)
 	}
 	defer cli.Close()
 
-	return checkDiskSpaceForUploadWithDocker(ctx, cli, probe, uploadSize)
+	return checkDiskSpaceForUploadWithDocker(ctx, cli, probe, layerUploadBytes, imageBytes)
 }
 
-func checkDiskSpaceForUploadWithDocker(ctx context.Context, cli dockerInfoProvider, probe diskSpaceProbe, uploadSize uint64) (diskSpaceCheckResult, error) {
-	requirements, err := uploadDiskSpaceRequirements(ctx, cli, probe, uploadSize)
+func checkDiskSpaceForUploadWithDocker(ctx context.Context, cli dockerInfoProvider, probe diskSpaceProbe, layerUploadBytes, imageBytes uint64) (diskSpaceCheckResult, error) {
+	requirements, err := uploadDiskSpaceRequirements(ctx, cli, probe, layerUploadBytes, imageBytes)
 	if err != nil {
 		return diskSpaceCheckResult{}, err
 	}
@@ -230,71 +225,29 @@ func checkDiskSpaceForUploadWithDocker(ctx context.Context, cli dockerInfoProvid
 	return summarizeDiskSpaceRequirements(requirements), nil
 }
 
-func checkDiskSpaceForLayeredUpload(ctx context.Context, probe diskSpaceProbe, layerUploadBytes, assembledImageSizeBytes uint64) (diskSpaceCheckResult, error) {
-	cli, err := docker.NewClient(ctx)
-	if err != nil {
-		return diskSpaceCheckResult{}, fmt.Errorf("create Docker client: %w", err)
+// Both upload modes stream the tar to Docker. Only missing layers need
+// additional space in Haloy's cache.
+//
+// Docker needs about twice the image size while loading: the classic image store
+// unpacks the archive to its own temp directory before extracting the layers, and
+// the containerd store keeps the layer blobs next to the unpacked snapshots.
+func uploadDiskSpaceRequirements(ctx context.Context, cli dockerInfoProvider, probe diskSpaceProbe, layerUploadBytes, imageBytes uint64) ([]diskSpaceRequirement, error) {
+	var contributions []diskSpaceContribution
+	if layerUploadBytes > 0 {
+		dir, err := layerStoragePath()
+		if err != nil {
+			return nil, err
+		}
+		contributions = append(contributions, diskSpaceContribution{Path: dir, Bytes: layerUploadBytes})
 	}
-	defer cli.Close()
-
-	return checkDiskSpaceForLayeredUploadWithDocker(ctx, cli, probe, layerUploadBytes, assembledImageSizeBytes)
-}
-
-func checkDiskSpaceForLayeredUploadWithDocker(ctx context.Context, cli dockerInfoProvider, probe diskSpaceProbe, layerUploadBytes, assembledImageSizeBytes uint64) (diskSpaceCheckResult, error) {
-	requirements, err := layeredUploadDiskSpaceRequirements(ctx, cli, probe, layerUploadBytes, assembledImageSizeBytes)
-	if err != nil {
-		return diskSpaceCheckResult{}, err
+	if imageBytes > 0 {
+		dir, err := dockerRootDir(ctx, cli)
+		if err != nil {
+			return nil, err
+		}
+		contributions = append(contributions, diskSpaceContribution{Path: dir, Bytes: 2 * imageBytes})
 	}
-
-	return summarizeDiskSpaceRequirements(requirements), nil
-}
-
-func uploadDiskSpaceRequirements(ctx context.Context, cli dockerInfoProvider, probe diskSpaceProbe, uploadSize uint64) ([]diskSpaceRequirement, error) {
-	if uploadSize == 0 {
-		return nil, nil
-	}
-
-	tempDir, err := config.ImageTempDirPath()
-	if err != nil {
-		return nil, err
-	}
-	dockerRootDir, err := dockerRootDir(ctx, cli)
-	if err != nil {
-		return nil, err
-	}
-
-	return buildDiskSpaceRequirements(
-		probe, constants.DefaultImageDiskReserve,
-		diskSpaceContribution{Path: tempDir, Bytes: uploadSize},
-		diskSpaceContribution{Path: dockerRootDir, Bytes: uploadSize},
-	)
-}
-
-func layeredUploadDiskSpaceRequirements(ctx context.Context, cli dockerInfoProvider, probe diskSpaceProbe, layerUploadBytes, assembledImageSizeBytes uint64) ([]diskSpaceRequirement, error) {
-	if assembledImageSizeBytes == 0 && layerUploadBytes == 0 {
-		return nil, nil
-	}
-
-	tempDir, err := config.ImageTempDirPath()
-	if err != nil {
-		return nil, err
-	}
-	dockerRootDir, err := dockerRootDir(ctx, cli)
-	if err != nil {
-		return nil, err
-	}
-
-	layerStorageDir, err := layerStoragePath()
-	if err != nil {
-		return nil, err
-	}
-
-	return buildDiskSpaceRequirements(
-		probe, constants.DefaultImageDiskReserve,
-		diskSpaceContribution{Path: layerStorageDir, Bytes: layerUploadBytes},
-		diskSpaceContribution{Path: tempDir, Bytes: assembledImageSizeBytes},
-		diskSpaceContribution{Path: dockerRootDir, Bytes: assembledImageSizeBytes},
-	)
+	return buildDiskSpaceRequirements(probe, constants.DefaultImageDiskReserve, contributions...)
 }
 
 func dockerRootDir(ctx context.Context, cli dockerInfoProvider) (string, error) {

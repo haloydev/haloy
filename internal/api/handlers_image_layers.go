@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"os"
 
 	"github.com/haloydev/haloy/internal/apitypes"
 	"github.com/haloydev/haloy/internal/docker"
@@ -148,15 +148,6 @@ func (s *APIServer) handleImageAssemble() http.HandlerFunc {
 			return
 		}
 
-		// Assemble the image tar from cached layers
-		tarPath, err := store.AssembleImageTar(req)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("Failed to assemble image: %v", err), http.StatusInternalServerError)
-			return
-		}
-		defer os.Remove(tarPath)
-
-		// Load the assembled tar into Docker
 		ctx, cancel := context.WithTimeout(r.Context(), imageLoadTimeout)
 		defer cancel()
 
@@ -167,8 +158,24 @@ func (s *APIServer) handleImageAssemble() http.HandlerFunc {
 		}
 		defer cli.Close()
 
-		if err := docker.LoadImageFromTar(ctx, cli, tarPath); err != nil {
-			writeImageHandlerError(w, "Failed to load image", err)
+		reader, writer := io.Pipe()
+		assembled := make(chan error, 1)
+		go func() {
+			err := store.WriteImageTar(writer, req)
+			writer.CloseWithError(err)
+			assembled <- err
+		}()
+
+		loadErr := docker.LoadImageFromTar(ctx, cli, reader)
+		// Unblock assembly if Docker stopped reading, then report the original
+		// failure from either end of the pipe.
+		reader.Close()
+		if err := <-assembled; err != nil && (loadErr == nil || !errors.Is(err, io.ErrClosedPipe)) {
+			writeImageHandlerError(w, "Failed to assemble image", err)
+			return
+		}
+		if loadErr != nil {
+			writeImageHandlerError(w, "Failed to load image", loadErr)
 			return
 		}
 

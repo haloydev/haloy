@@ -243,7 +243,7 @@ func TestDeleteLayerIfUnusedRejectsTraversalDigest(t *testing.T) {
 	}
 }
 
-func TestAssembleImageTarRejectsTraversalLayerPath(t *testing.T) {
+func TestWriteImageTarRejectsTraversalLayerPath(t *testing.T) {
 	store, dataDir := newTestStore(t)
 
 	outsideDir := filepath.Join(filepath.Dir(dataDir), "loot")
@@ -263,8 +263,8 @@ func TestAssembleImageTarRejectsTraversalLayerPath(t *testing.T) {
 		},
 	}
 
-	if _, err := store.AssembleImageTar(req); err == nil {
-		t.Error("AssembleImageTar() with traversal layer path = nil, want error")
+	if err := store.WriteImageTar(io.Discard, req); err == nil {
+		t.Error("WriteImageTar() with traversal layer path = nil, want error")
 	}
 }
 

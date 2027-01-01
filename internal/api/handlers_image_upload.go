@@ -6,11 +6,10 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
-	"os"
 	"strings"
+	"time"
 
 	"github.com/haloydev/haloy/internal/apitypes"
-	"github.com/haloydev/haloy/internal/config"
 	"github.com/haloydev/haloy/internal/docker"
 )
 
@@ -24,8 +23,7 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 			return
 		}
 
-		// Stream the multipart body directly to the temp file instead of letting
-		// ParseMultipartForm spool a second copy to the OS temp dir first.
+		// ParseMultipartForm would spool large uploads to disk.
 		reader, err := r.MultipartReader()
 		if err != nil {
 			http.Error(w, "Failed to parse multipart form", http.StatusBadRequest)
@@ -48,7 +46,6 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 				break
 			}
 		}
-		defer part.Close()
 
 		// Validate file extension
 		filename := part.FileName()
@@ -57,31 +54,7 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 			return
 		}
 
-		// Create temporary file, we defer delete it
-		tempDir, err := config.EnsureImageTempDir()
-		if err != nil {
-			http.Error(w, "Failed to prepare temporary directory", http.StatusInternalServerError)
-			return
-		}
-
-		tempFile, err := os.CreateTemp(tempDir, config.UploadedImageTempGlob)
-		if err != nil {
-			http.Error(w, "Failed to create temporary file", http.StatusInternalServerError)
-			return
-		}
-		defer func() {
-			os.Remove(tempFile.Name())
-		}()
-		defer tempFile.Close()
-
-		// Copy uploaded data to temp file
-		_, err = io.Copy(tempFile, part)
-		if err != nil {
-			http.Error(w, "Failed to save uploaded file", http.StatusInternalServerError)
-			return
-		}
-
-		ctx, cancel := context.WithTimeout(r.Context(), imageLoadTimeout)
+		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 
 		cli, err := docker.NewClient(ctx)
@@ -91,7 +64,13 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 		}
 		defer cli.Close()
 
-		if err := docker.LoadImageFromTar(ctx, cli, tempFile.Name()); err != nil {
+		// A slow upload can outlast the Docker load timeout. Give Docker the
+		// full timeout after the last read, while still bounding a stalled Docker.
+		// This cannot interrupt a read from a stalled client. The proxy's
+		// requestBodyIdleTimeout ends those uploads.
+		timer := time.AfterFunc(imageLoadTimeout, cancel)
+		defer timer.Stop()
+		if err := docker.LoadImageFromTar(ctx, cli, imageUploadReader{part, timer}); err != nil {
 			writeImageHandlerError(w, "Failed to load image", err)
 			return
 		}
@@ -106,4 +85,19 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 			return
 		}
 	}
+}
+
+// Expose only Read to the Docker transport. Closing a multipart.Part would
+// drain the rest of the upload even if Docker rejected it immediately.
+type imageUploadReader struct {
+	part  *multipart.Part
+	timer *time.Timer
+}
+
+func (r imageUploadReader) Read(p []byte) (int, error) {
+	n, err := r.part.Read(p)
+	if n > 0 || err == io.EOF {
+		r.timer.Reset(imageLoadTimeout)
+	}
+	return n, err
 }

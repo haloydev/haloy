@@ -28,8 +28,9 @@ func RemoveLeftoverTempFiles() (count int, bytes int64, err error) {
 
 	var errs []error
 	for _, pattern := range []string{
-		path.Join(constants.TempDir, config.UploadedImageTempGlob),
-		path.Join(constants.TempDir, config.AssembledImageTempGlob),
+		// Older versions staged full and assembled images here before loading.
+		path.Join(constants.TempDir, "haloy-image-*.tar"),
+		path.Join(constants.TempDir, "haloy-assembled-*.tar"),
 		path.Join(constants.LayersDir, "*", layerTempFileGlob),
 	} {
 		names, err := fs.Glob(root.FS(), pattern)

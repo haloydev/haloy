@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -168,9 +166,17 @@ func TestLoadImageFromTar(t *testing.T) {
 		fmt.Fprintln(w, `{"stream":"Loaded image: example:one\n"}`)
 	})
 	cli := fakeDockerClient(t, mux)
-	path := filepath.Join(t.TempDir(), "image.tar")
-	require.NoError(t, os.WriteFile(path, []byte("test archive"), 0o600))
-	require.NoError(t, LoadImageFromTar(t.Context(), cli, path))
+	require.NoError(t, LoadImageFromTar(t.Context(), cli, strings.NewReader("test archive")))
+}
+
+func TestLoadImageFromTarReportsStreamError(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /images/load", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, `{"stream":"Loaded image: example:one\n"}`)
+		fmt.Fprintln(w, `{"errorDetail":{"message":"no space left on device"}}`)
+	})
+	cli := fakeDockerClient(t, mux)
+	require.ErrorContains(t, LoadImageFromTar(t.Context(), cli, strings.NewReader("test archive")), "no space left on device")
 }
 
 func TestVolumeLifecycle(t *testing.T) {

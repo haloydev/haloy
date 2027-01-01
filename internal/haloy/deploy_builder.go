@@ -394,17 +394,10 @@ func formatDiskSpaceEstimateMessage(req apitypes.ImageDiskSpaceCheckRequest, res
 func describeDiskSpaceEstimate(req apitypes.ImageDiskSpaceCheckRequest) string {
 	reserve := helpers.FormatBinaryBytes(constants.DefaultImageDiskReserve)
 
-	if req.UploadSizeBytes > 0 {
-		return fmt.Sprintf("includes temporary image tar, Docker load, and %s reserve", reserve)
-	}
-
-	parts := make([]string, 0, 4)
 	if req.LayerUploadBytes > 0 {
-		parts = append(parts, "missing layer upload")
+		return fmt.Sprintf("includes missing layer upload, Docker load, and %s reserve", reserve)
 	}
-
-	parts = append(parts, "assembled temp image tar", "Docker load", fmt.Sprintf("%s reserve", reserve))
-	return "includes " + strings.Join(parts, ", ")
+	return fmt.Sprintf("includes Docker load and %s reserve", reserve)
 }
 
 func estimateClientAssembledImageSize(req apitypes.ImageAssembleRequest, layers map[string]layerInfo) (uint64, error) {

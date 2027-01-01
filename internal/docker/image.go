@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/haloydev/haloy/internal/config"
 	"github.com/moby/moby/api/pkg/authconfig"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/client"
 )
 
@@ -428,68 +428,44 @@ func RemoveImages(ctx context.Context, cli *client.Client, logger *slog.Logger, 
 	return ExecuteImagePrunePlan(ctx, cli, logger, plan)
 }
 
-func LoadImageFromTar(ctx context.Context, cli *client.Client, tarPath string) error {
-	file, err := os.Open(tarPath)
-	if err != nil {
-		return fmt.Errorf("failed to open tar file: %w", err)
-	}
-	defer file.Close()
-
-	response, err := cli.ImageLoad(ctx, file)
+func LoadImageFromTar(ctx context.Context, cli *client.Client, archive io.Reader) error {
+	response, err := cli.ImageLoad(ctx, archive)
 	if err != nil {
 		return fmt.Errorf("failed to load image: %w", err)
 	}
 	defer response.Close()
 
-	// Read and parse the JSON response
-	body, err := io.ReadAll(response)
-	if err != nil {
-		return fmt.Errorf("failed to read load response: %w", err)
-	}
-
-	responseText := string(body)
-
-	// Parse JSON lines to find loaded images
-	lines := strings.Split(responseText, "\n")
-	loadedImages := []string{}
-	allMessages := []string{}
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	// Docker can report a load error in the JSON stream after sending HTTP 200.
+	dec := json.NewDecoder(response)
+	loaded := false
+	var lastMessage string
+	for {
+		var msg struct {
+			jsonstream.Message
+			LegacyError string `json:"error"`
 		}
-
-		// Parse each JSON line
-		var jsonResponse struct {
-			Stream string `json:"stream"`
-			Status string `json:"status"`
+		if err := dec.Decode(&msg); err == io.EOF {
+			break
+		} else if err != nil {
+			return fmt.Errorf("failed to read load response: %w", err)
 		}
-
-		if err := json.Unmarshal([]byte(line), &jsonResponse); err != nil {
-			// Skip non-JSON lines but log them
-			allMessages = append(allMessages, line)
-			continue
+		if msg.Error != nil {
+			return msg.Error
 		}
-
-		// Collect all messages for debugging
-		if jsonResponse.Stream != "" {
-			allMessages = append(allMessages, jsonResponse.Stream)
+		if msg.LegacyError != "" {
+			return errors.New(msg.LegacyError)
 		}
-		if jsonResponse.Status != "" {
-			allMessages = append(allMessages, jsonResponse.Status)
+		if strings.HasPrefix(msg.Stream, "Loaded image:") {
+			loaded = true
 		}
-
-		// Look for "Loaded image:" in the stream field
-		if jsonResponse.Stream != "" && strings.HasPrefix(jsonResponse.Stream, "Loaded image:") {
-			loadedImage := strings.TrimSpace(strings.TrimPrefix(jsonResponse.Stream, "Loaded image:"))
-			loadedImages = append(loadedImages, loadedImage)
+		if msg.Stream != "" {
+			lastMessage = msg.Stream
+		} else if msg.Status != "" {
+			lastMessage = msg.Status
 		}
 	}
-
-	if len(loadedImages) == 0 {
-		return fmt.Errorf("no images were loaded from tar file. All messages: %v", allMessages)
+	if !loaded {
+		return fmt.Errorf("no images were loaded from tar file. Last message: %s", lastMessage)
 	}
-
 	return nil
 }

@@ -264,12 +264,12 @@ func TestFormatDiskSpaceEstimateMessage_FullUpload(t *testing.T) {
 			UploadSizeBytes: 512 * 1024 * 1024,
 		},
 		apitypes.ImageDiskSpaceCheckResponse{
-			RequiredBytes:  3*1024*1024*1024 + 128*1024*1024,
+			RequiredBytes:  2*1024*1024*1024 + 2*512*1024*1024,
 			AvailableBytes: 10 * 1024 * 1024 * 1024,
 		},
 	)
 
-	want := "Server disk space estimate: need 3.1 GiB, have 10.0 GiB free (includes temporary image tar, Docker load, and 2.0 GiB reserve)"
+	want := "Server disk space estimate: need 3.0 GiB, have 10.0 GiB free (includes Docker load and 2.0 GiB reserve)"
 	if msg != want {
 		t.Fatalf("message = %q, want %q", msg, want)
 	}
@@ -281,12 +281,12 @@ func TestFormatDiskSpaceEstimateMessage_LayeredUploadAllLayersCached(t *testing.
 			AssembledImageSizeBytes: 576 * 1024 * 1024,
 		},
 		apitypes.ImageDiskSpaceCheckResponse{
-			RequiredBytes:  3*1024*1024*1024 + 128*1024*1024,
+			RequiredBytes:  2*1024*1024*1024 + 2*576*1024*1024,
 			AvailableBytes: 10 * 1024 * 1024 * 1024,
 		},
 	)
 
-	want := "Server disk space estimate: need 3.1 GiB, have 10.0 GiB free (includes assembled temp image tar, Docker load, 2.0 GiB reserve)"
+	want := "Server disk space estimate: need 3.1 GiB, have 10.0 GiB free (includes Docker load and 2.0 GiB reserve)"
 	if msg != want {
 		t.Fatalf("message = %q, want %q", msg, want)
 	}
@@ -299,12 +299,12 @@ func TestFormatDiskSpaceEstimateMessage_LayeredUploadWithMissingLayers(t *testin
 			AssembledImageSizeBytes: 576 * 1024 * 1024,
 		},
 		apitypes.ImageDiskSpaceCheckResponse{
-			RequiredBytes:  3*1024*1024*1024 + 256*1024*1024,
+			RequiredBytes:  2*1024*1024*1024 + 128*1024*1024 + 2*576*1024*1024,
 			AvailableBytes: 10 * 1024 * 1024 * 1024,
 		},
 	)
 
-	want := "Server disk space estimate: need 3.2 GiB, have 10.0 GiB free (includes missing layer upload, assembled temp image tar, Docker load, 2.0 GiB reserve)"
+	want := "Server disk space estimate: need 3.2 GiB, have 10.0 GiB free (includes missing layer upload, Docker load, and 2.0 GiB reserve)"
 	if msg != want {
 		t.Fatalf("message = %q, want %q", msg, want)
 	}

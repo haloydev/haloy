@@ -64,7 +64,7 @@ func (s *APIServer) checkImageDiskSpace(ctx context.Context, req apitypes.ImageD
 		return s.imageDiskSpaceCheck(ctx, req)
 	}
 	if req.UploadSizeBytes > 0 {
-		return checkDiskSpaceForUpload(ctx, osDiskSpaceProbe{}, req.UploadSizeBytes)
+		return checkDiskSpaceForUpload(ctx, osDiskSpaceProbe{}, 0, req.UploadSizeBytes)
 	}
-	return checkDiskSpaceForLayeredUpload(ctx, osDiskSpaceProbe{}, req.LayerUploadBytes, req.AssembledImageSizeBytes)
+	return checkDiskSpaceForUpload(ctx, osDiskSpaceProbe{}, req.LayerUploadBytes, req.AssembledImageSizeBytes)
 }
