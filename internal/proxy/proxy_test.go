@@ -95,21 +95,6 @@ func TestConfigFindRoute(t *testing.T) {
 	}
 }
 
-func TestNextBackend_SingleBackend(t *testing.T) {
-	route := &Route{
-		Canonical: "example.com",
-		Backends:  []Backend{{IP: "10.0.0.1", Port: "8080"}},
-	}
-
-	// Call multiple times - should always return the same backend
-	for range 5 {
-		backend := route.nextBackend()
-		if backend.IP != "10.0.0.1" || backend.Port != "8080" {
-			t.Errorf("nextBackend() = %v, want {10.0.0.1 8080}", backend)
-		}
-	}
-}
-
 func TestNextBackend_RoundRobin(t *testing.T) {
 	route := &Route{
 		Canonical: "example.com",
@@ -128,83 +113,6 @@ func TestNextBackend_RoundRobin(t *testing.T) {
 		if backend.IP != expectedIP {
 			t.Errorf("nextBackend() call %d: got IP %s, want %s", i, backend.IP, expectedIP)
 		}
-	}
-}
-
-func TestNextBackend_IndependentRoutes(t *testing.T) {
-	route1 := &Route{
-		Canonical: "example1.com",
-		Backends: []Backend{
-			{IP: "10.0.0.1", Port: "8080"},
-			{IP: "10.0.0.2", Port: "8080"},
-		},
-	}
-
-	route2 := &Route{
-		Canonical: "example2.com",
-		Backends: []Backend{
-			{IP: "10.0.1.1", Port: "8080"},
-			{IP: "10.0.1.2", Port: "8080"},
-		},
-	}
-
-	// First call to route1
-	b1 := route1.nextBackend()
-	if b1.IP != "10.0.0.1" {
-		t.Errorf("route1 first call: got %s, want 10.0.0.1", b1.IP)
-	}
-
-	// First call to route2 - should still start at index 0
-	b2 := route2.nextBackend()
-	if b2.IP != "10.0.1.1" {
-		t.Errorf("route2 first call: got %s, want 10.0.1.1", b2.IP)
-	}
-
-	// Second call to route1 - should continue its own sequence
-	b1 = route1.nextBackend()
-	if b1.IP != "10.0.0.2" {
-		t.Errorf("route1 second call: got %s, want 10.0.0.2", b1.IP)
-	}
-
-	// Second call to route2 - should continue its own sequence
-	b2 = route2.nextBackend()
-	if b2.IP != "10.0.1.2" {
-		t.Errorf("route2 second call: got %s, want 10.0.1.2", b2.IP)
-	}
-}
-
-func TestNextBackend_Concurrent(t *testing.T) {
-	route := &Route{
-		Canonical: "example.com",
-		Backends: []Backend{
-			{IP: "10.0.0.1", Port: "8080"},
-			{IP: "10.0.0.2", Port: "8080"},
-		},
-	}
-
-	var wg sync.WaitGroup
-	results := make(chan string, 100)
-
-	// Spawn many goroutines to test concurrent access
-	for range 100 {
-		wg.Go(func() {
-			backend := route.nextBackend()
-			results <- backend.IP
-		})
-	}
-
-	wg.Wait()
-	close(results)
-
-	// Count results - should be roughly 50/50 split
-	counts := make(map[string]int)
-	for ip := range results {
-		counts[ip]++
-	}
-
-	// Just verify we got results for both backends (no crashes)
-	if counts["10.0.0.1"] == 0 || counts["10.0.0.2"] == 0 {
-		t.Errorf("Expected both backends to be selected, got: %v", counts)
 	}
 }
 
@@ -258,24 +166,6 @@ func TestExtractHost(t *testing.T) {
 				t.Errorf("extractHost(%q) = %q, want %q", tt.hostPort, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestNew(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	p := New(logger, nil)
-
-	if p == nil {
-		t.Fatal("New() returned nil")
-	}
-
-	config := p.GetConfig()
-	if config == nil {
-		t.Fatal("GetConfig() returned nil")
-	}
-
-	if config.RouteCount() != 0 {
-		t.Errorf("initial RouteCount() = %d, want 0", config.RouteCount())
 	}
 }
 

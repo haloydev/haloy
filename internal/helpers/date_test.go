@@ -9,31 +9,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGetTimestampFromDeploymentID(t *testing.T) {
+func TestGetTimestampFromDeploymentID_Invalid(t *testing.T) {
 	tests := []struct {
 		name         string
 		deploymentID string
-		wantErr      bool
 	}{
 		{
 			name:         "empty_string",
 			deploymentID: "",
-			wantErr:      true,
 		},
 		{
 			name:         "too_short",
 			deploymentID: "123",
-			wantErr:      true,
 		},
 		{
 			name:         "contains_invalid_char_exclamation",
 			deploymentID: "01ARZ3NDEKTSV4RRFFQ69G5FA!",
-			wantErr:      true,
 		},
 		{
 			name:         "contains_invalid_char_letter_o",
 			deploymentID: "01ARZ3NDEKTSV4RRFFQ69G5FAO",
-			wantErr:      true,
 		},
 	}
 
@@ -41,13 +36,8 @@ func TestGetTimestampFromDeploymentID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result, err := GetTimestampFromDeploymentID(tt.deploymentID)
 
-			if tt.wantErr {
-				assert.Error(t, err)
-				assert.True(t, result.IsZero())
-			} else {
-				assert.NoError(t, err)
-				assert.False(t, result.IsZero())
-			}
+			assert.Error(t, err)
+			assert.True(t, result.IsZero())
 		})
 	}
 }

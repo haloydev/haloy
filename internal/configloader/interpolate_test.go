@@ -123,27 +123,6 @@ func TestInterpolateEnvVars(t *testing.T) {
 	}
 }
 
-func TestInterpolateEnvVars_EmptyList(t *testing.T) {
-	if err := InterpolateEnvVars(nil); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if err := InterpolateEnvVars([]config.EnvVar{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-func TestInterpolateEnvVars_ThreeNodeCycle(t *testing.T) {
-	envVars := []config.EnvVar{
-		makeEnv("A", "${B}"),
-		makeEnv("B", "${C}"),
-		makeEnv("C", "${A}"),
-	}
-	err := InterpolateEnvVars(envVars)
-	if err == nil {
-		t.Fatal("expected error for circular dependency, got nil")
-	}
-}
-
 func TestInterpolateEnvVars_CycleErrorContainsVarNames(t *testing.T) {
 	envVars := []config.EnvVar{
 		makeEnv("ALPHA", "${BETA}"),

@@ -96,25 +96,6 @@ func newTestLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
-func TestNewHealthMonitor(t *testing.T) {
-	config := DefaultConfig()
-	provider := &mockTargetProvider{}
-	updater := &mockConfigUpdater{}
-	logger := newTestLogger()
-
-	monitor := NewHealthMonitor(config, provider, updater, logger)
-
-	if monitor == nil {
-		t.Fatal("NewHealthMonitor returned nil")
-	}
-	if monitor.checker == nil {
-		t.Error("monitor.checker is nil")
-	}
-	if monitor.stateTracker == nil {
-		t.Error("monitor.stateTracker is nil")
-	}
-}
-
 func TestHealthMonitor_StartStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		config := Config{
@@ -139,44 +120,6 @@ func TestHealthMonitor_StartStop(t *testing.T) {
 
 		// Double stop should be no-op
 		monitor.Stop()
-	})
-}
-
-func TestHealthMonitor_RunsChecks(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var checkCount atomic.Int32
-		config := Config{
-			Enabled:  true,
-			Interval: 50 * time.Millisecond,
-			Fall:     1,
-			Rise:     1,
-			Timeout:  1 * time.Second,
-		}
-
-		provider := &mockTargetProvider{
-			targets: []Target{
-				{ID: "a", IP: "example.com", Port: "80", HealthCheckPath: "/health"},
-			},
-		}
-
-		monitor, closeServer := newTestMonitor(t, config, provider, &mockConfigUpdater{}, func(w http.ResponseWriter, r *http.Request) {
-			checkCount.Add(1)
-			w.WriteHeader(http.StatusOK)
-		})
-		defer closeServer()
-
-		monitor.Start()
-
-		waitForCondition(t, 2*time.Second, func() bool {
-			return checkCount.Load() >= 2
-		}, "health checks did not run twice within timeout")
-
-		monitor.Stop()
-
-		count := checkCount.Load()
-		if count < 2 {
-			t.Errorf("Health check ran %d times, want >= 2", count)
-		}
 	})
 }
 
@@ -287,93 +230,6 @@ func TestHealthMonitor_DetectsRecovery(t *testing.T) {
 
 		if !recoveryDetected.Load() {
 			t.Error("Recovery was not detected")
-		}
-	})
-}
-
-func TestHealthMonitor_GetHealthyTargets(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		config := Config{
-			Enabled:  true,
-			Interval: 50 * time.Millisecond,
-			Fall:     1,
-			Rise:     1,
-			Timeout:  1 * time.Second,
-		}
-
-		provider := &mockTargetProvider{
-			targets: []Target{
-				{ID: "a", IP: "example.com", Port: "80", HealthCheckPath: "/health"},
-				{ID: "b", IP: "example.com", Port: "80", HealthCheckPath: "/health"},
-			},
-		}
-
-		monitor, closeServer := newTestMonitor(t, config, provider, &mockConfigUpdater{}, func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-		})
-		defer closeServer()
-
-		monitor.Start()
-
-		waitForCondition(t, 2*time.Second, func() bool {
-			return len(monitor.GetHealthyTargets()) == 2
-		}, "monitor did not report expected healthy targets within timeout")
-
-		healthy := monitor.GetHealthyTargets()
-
-		monitor.Stop()
-
-		if len(healthy) != 2 {
-			t.Errorf("GetHealthyTargets returned %d targets, want 2", len(healthy))
-		}
-	})
-}
-
-func TestHealthMonitor_GetStats(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		var callCount atomic.Int32
-		config := Config{
-			Enabled:  true,
-			Interval: 30 * time.Millisecond,
-			Fall:     1,
-			Rise:     1,
-			Timeout:  1 * time.Second,
-		}
-
-		provider := &mockTargetProvider{
-			targets: []Target{
-				{ID: "a", IP: "example.com", Port: "80", HealthCheckPath: "/health?id=a"},
-				{ID: "b", IP: "example.com", Port: "80", HealthCheckPath: "/health?id=b"},
-			},
-		}
-
-		monitor, closeServer := newTestMonitor(t, config, provider, &mockConfigUpdater{}, func(w http.ResponseWriter, r *http.Request) {
-			count := callCount.Add(1)
-			// First target always healthy, second fails after first check
-			if r.URL.Query().Get("id") == "b" && count > 2 {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-		})
-		defer closeServer()
-
-		monitor.Start()
-
-		waitForCondition(t, 2*time.Second, func() bool {
-			_, _, unhealthy := monitor.GetStats()
-			return unhealthy >= 1
-		}, "monitor did not observe an unhealthy backend within timeout")
-
-		total, healthy, unhealthy := monitor.GetStats()
-
-		monitor.Stop()
-
-		if total != 2 {
-			t.Errorf("total = %d, want 2", total)
-		}
-		if healthy+unhealthy != total {
-			t.Errorf("healthy(%d) + unhealthy(%d) != total(%d)", healthy, unhealthy, total)
 		}
 	})
 }

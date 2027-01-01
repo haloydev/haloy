@@ -120,7 +120,8 @@ func TestRunCLICommandWithOptions_FastCommandDoesNotPrintWaitMessage(t *testing.
 
 	output, err := RunCLICommandWithOptions(
 		context.Background(),
-		CLICommandOptions{WaitMessage: "waiting", WaitDelay: 100 * time.Millisecond},
+		// Far longer than the command: under -race the helper takes 1s to exit.
+		CLICommandOptions{WaitMessage: "waiting", WaitDelay: time.Minute},
 		helperProcessPath(t),
 		"-test.run=TestHelperProcess",
 		"--",

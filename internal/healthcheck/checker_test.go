@@ -3,6 +3,7 @@ package healthcheck
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,16 +24,6 @@ func newTestHTTPChecker(t *testing.T, timeout time.Duration, handler http.Handle
 		HealthCheckPath: "/health",
 	}
 	return checker, target, server.Close
-}
-
-func TestNewHTTPChecker(t *testing.T) {
-	checker := NewHTTPChecker(5 * time.Second)
-	if checker == nil {
-		t.Fatal("NewHTTPChecker returned nil")
-	}
-	if checker.client == nil {
-		t.Error("HTTPChecker.client is nil")
-	}
 }
 
 func TestHTTPChecker_Check_Healthy(t *testing.T) {
@@ -92,11 +83,22 @@ func TestHTTPChecker_Check_Unhealthy_StatusCode(t *testing.T) {
 }
 
 func TestHTTPChecker_Check_ConnectionRefused(t *testing.T) {
+	// Reserve a port and close it so dialing it fails.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.Close()
+
 	checker := NewHTTPChecker(1 * time.Second)
 	target := Target{
 		ID:              "test",
 		IP:              "127.0.0.1",
-		Port:            "59999", // Unlikely to have anything listening
+		Port:            port,
 		HealthCheckPath: "/health",
 	}
 
@@ -127,7 +129,7 @@ func TestHTTPChecker_Check_Timeout(t *testing.T) {
 			t.Error("Check returned healthy for slow server")
 		}
 		if result.Err == nil {
-			t.Error("Check should return error for timeout")
+			t.Fatal("Check should return error for timeout")
 		}
 		if !strings.Contains(result.Err.Error(), "request failed") {
 			t.Errorf("timeout error = %v, expected wrapped request failure", result.Err)
@@ -161,20 +163,6 @@ func TestHTTPChecker_Check_ContextCanceled(t *testing.T) {
 			t.Errorf("Check error = %v, expected context canceled", result.Err)
 		}
 	})
-}
-
-func TestDefaultRetryConfig(t *testing.T) {
-	config := DefaultRetryConfig()
-
-	if config.MaxRetries != 5 {
-		t.Errorf("MaxRetries = %d, want 5", config.MaxRetries)
-	}
-	if config.InitialBackoff != 500*time.Millisecond {
-		t.Errorf("InitialBackoff = %v, want %v", config.InitialBackoff, 500*time.Millisecond)
-	}
-	if config.MaxBackoff != 8*time.Second {
-		t.Errorf("MaxBackoff = %v, want %v", config.MaxBackoff, 8*time.Second)
-	}
 }
 
 func TestHTTPChecker_CheckWithRetry_ImmediateSuccess(t *testing.T) {

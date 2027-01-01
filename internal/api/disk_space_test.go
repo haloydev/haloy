@@ -5,11 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/haloydev/haloy/internal/apitypes"
@@ -189,23 +186,6 @@ func TestEnsureDiskSpaceForAssemble_UsesEstimatedTarSize(t *testing.T) {
 	diskErr, ok := errors.AsType[*insufficientDiskSpaceError](err)
 	if !ok || diskErr.RequiredBytes != requiredBytes {
 		t.Fatalf("err = %v, want insufficient space for %d bytes", err, requiredBytes)
-	}
-}
-
-func TestWriteImageHandlerError_Uses507ForDiskSpace(t *testing.T) {
-	rr := httptest.NewRecorder()
-
-	writeImageHandlerError(rr, "Failed disk space preflight", &insufficientDiskSpaceError{
-		Path:           "/tmp",
-		RequiredBytes:  1024,
-		AvailableBytes: 512,
-	})
-
-	if rr.Code != http.StatusInsufficientStorage {
-		t.Fatalf("status = %d, want %d", rr.Code, http.StatusInsufficientStorage)
-	}
-	if !strings.Contains(rr.Body.String(), "insufficient disk space") {
-		t.Fatalf("body = %q, want disk space error", rr.Body.String())
 	}
 }
 

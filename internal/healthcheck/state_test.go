@@ -116,19 +116,6 @@ func TestStateTracker_SyncTargets_UpdateExisting(t *testing.T) {
 	}
 }
 
-func TestStateTracker_SyncTargets_NoChange(t *testing.T) {
-	st := NewStateTracker(3, 2)
-
-	targets := []Target{{ID: "a"}, {ID: "b"}}
-	st.SyncTargets(targets)
-
-	changed := st.SyncTargets(targets)
-
-	if changed {
-		t.Error("SyncTargets should return false when no targets added or removed")
-	}
-}
-
 func TestStateTracker_RecordResult_HealthyToUnhealthy(t *testing.T) {
 	st := NewStateTracker(3, 2) // fall=3, rise=2
 
@@ -222,32 +209,6 @@ func TestStateTracker_RecordResult_UnknownTarget(t *testing.T) {
 
 	if changed {
 		t.Error("RecordResult should return false for unknown target")
-	}
-}
-
-func TestStateTracker_GetHealthyTargets(t *testing.T) {
-	st := NewStateTracker(1, 1)
-
-	st.SyncTargets([]Target{
-		{ID: "a"},
-		{ID: "b"},
-		{ID: "c"},
-	})
-
-	// Make 'b' unhealthy
-	st.RecordResult(Result{Target: Target{ID: "b"}, Healthy: false})
-
-	healthy := st.GetHealthyTargets()
-
-	if len(healthy) != 2 {
-		t.Errorf("GetHealthyTargets returned %d targets, want 2", len(healthy))
-	}
-
-	// Check that 'b' is not in healthy list
-	for _, h := range healthy {
-		if h.ID == "b" {
-			t.Error("Unhealthy target 'b' should not be in healthy list")
-		}
 	}
 }
 

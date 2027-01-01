@@ -64,9 +64,12 @@ func TestRouteBuilder_AddRoute(t *testing.T) {
 			}
 
 			// Check aliases are lowercased and resolve to the same route
-			for _, alias := range route.Aliases {
-				if alias != strings.ToLower(alias) {
-					t.Errorf("alias %q contains uppercase characters", alias)
+			if len(route.Aliases) != len(tt.aliases) {
+				t.Fatalf("Aliases = %v, want %v", route.Aliases, tt.aliases)
+			}
+			for i, alias := range route.Aliases {
+				if want := strings.ToLower(tt.aliases[i]); alias != want {
+					t.Errorf("Aliases[%d] = %q, want %q", i, alias, want)
 				}
 				if config.FindRoute(alias) != route {
 					t.Errorf("FindRoute(%q) does not resolve to the canonical route", alias)

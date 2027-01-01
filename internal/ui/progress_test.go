@@ -25,7 +25,11 @@ func TestProgressBarUsesConfiguredTerminalWidth(t *testing.T) {
 	progress.CompleteItem()
 	progress.Finish()
 
-	for _, line := range renderedProgressLines(output.String()) {
+	lines := renderedProgressLines(output.String())
+	if len(lines) == 0 {
+		t.Fatal("expected progress output")
+	}
+	for _, line := range lines {
 		if got, wantMax := ansi.StringWidth(line), width-1; got > wantMax {
 			t.Fatalf("rendered line width = %d, want <= %d: %q", got, wantMax, ansi.Strip(line))
 		}
@@ -46,7 +50,11 @@ func TestProgressBarAutoDetectsTerminalWidth(t *testing.T) {
 	progress.Add(32 * 1024)
 	progress.Finish()
 
-	for _, line := range renderedProgressLines(output.String()) {
+	lines := renderedProgressLines(output.String())
+	if len(lines) == 0 {
+		t.Fatal("expected progress output")
+	}
+	for _, line := range lines {
 		if got, wantMax := ansi.StringWidth(line), width-1; got > wantMax {
 			t.Fatalf("rendered line width = %d, want <= %d: %q", got, wantMax, ansi.Strip(line))
 		}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"strings"
 	"testing"
 )
@@ -41,6 +42,27 @@ func TestClientConfig_AddServer(t *testing.T) {
 				"new.example.com": {TokenEnv: "NEW_TOKEN"},
 			},
 		},
+		{
+			name: "existing server is rejected without force",
+			initial: ClientConfig{
+				Servers: map[string]ServerConfig{"existing.com": {TokenEnv: "EXISTING_TOKEN"}},
+			},
+			url:         "https://existing.com",
+			tokenEnv:    "NEW_TOKEN",
+			expectError: true,
+			errMsg:      "already exists",
+			expected:    map[string]ServerConfig{"existing.com": {TokenEnv: "EXISTING_TOKEN"}},
+		},
+		{
+			name: "force replaces existing server",
+			initial: ClientConfig{
+				Servers: map[string]ServerConfig{"existing.com": {TokenEnv: "EXISTING_TOKEN"}},
+			},
+			url:      "existing.com",
+			tokenEnv: "NEW_TOKEN",
+			force:    true,
+			expected: map[string]ServerConfig{"existing.com": {TokenEnv: "NEW_TOKEN"}},
+		},
 	}
 
 	for _, tt := range tests {
@@ -54,20 +76,11 @@ func TestClientConfig_AddServer(t *testing.T) {
 				} else if tt.errMsg != "" && !strings.Contains(err.Error(), tt.errMsg) {
 					t.Errorf("AddServer() error = %v, expected to contain %v", err, tt.errMsg)
 				}
-			} else {
-				if err != nil {
-					t.Errorf("AddServer() unexpected error = %v", err)
-				}
-				if len(config.Servers) != len(tt.expected) {
-					t.Errorf("AddServer() got %d servers, expected %d", len(config.Servers), len(tt.expected))
-				}
-				for url, server := range tt.expected {
-					if actual, exists := config.Servers[url]; !exists {
-						t.Errorf("AddServer() expected server %s not found", url)
-					} else if actual.TokenEnv != server.TokenEnv {
-						t.Errorf("AddServer() server %s TokenEnv = %s, expected %s", url, actual.TokenEnv, server.TokenEnv)
-					}
-				}
+			} else if err != nil {
+				t.Errorf("AddServer() unexpected error = %v", err)
+			}
+			if !maps.Equal(config.Servers, tt.expected) {
+				t.Errorf("AddServer() servers = %v, expected %v", config.Servers, tt.expected)
 			}
 		})
 	}
