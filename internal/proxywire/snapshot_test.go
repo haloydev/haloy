@@ -61,7 +61,6 @@ func TestSnapshotJSONRoundTrip(t *testing.T) {
 }
 
 func TestSnapshotUnknownFieldsIgnored(t *testing.T) {
-	// A newer haloyd may add fields; older proxies must decode without error.
 	data := []byte(`{
 		"schema_version": 1,
 		"api_domain": "api.example.com",
@@ -84,7 +83,6 @@ func TestSnapshotHashStableAcrossOrdering(t *testing.T) {
 	a := testSnapshot()
 
 	b := testSnapshot()
-	// Reverse route and backend order; hash must not change.
 	b.Routes[0], b.Routes[1] = b.Routes[1], b.Routes[0]
 	for i := range b.Routes {
 		backends := b.Routes[i].Backends
@@ -154,7 +152,6 @@ func TestSnapshotFileRoundTrip(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	// No temp file should remain after a successful write.
 	if _, err := os.Stat(path + ".tmp"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected temp file to be gone, got: %v", err)
 	}

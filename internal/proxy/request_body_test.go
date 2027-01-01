@@ -41,9 +41,8 @@ func (r *signalingRecorder) WriteHeader(code int) {
 	close(r.started)
 }
 
-// A backend may start responding before the transport has finished its trailing
-// read of the request body. That read must not tear down the connection and
-// truncate the response.
+// A backend can start responding before the transport's final body read. An error on
+// that read can truncate the response.
 func TestResponseNotTruncatedWhenRequestBodyClosesAfterEOF(t *testing.T) {
 	backendSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)

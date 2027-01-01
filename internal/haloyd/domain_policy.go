@@ -34,16 +34,16 @@ func hostnames(d config.Domain) []string {
 	return names
 }
 
-// Recover protections before the API starts or the initial snapshot replaces
-// the previous one. A snapshot alone does not identify the owning application.
+// A snapshot lacks ownership information. Recovery uses the previous snapshot before
+// startup can replace it or admit deployments.
 func loadDomainPolicy(db *storage.DB, containers []container.Summary, snapshotPath string) (*domainPolicy, error) {
 	owners, released, err := db.HostPolicies()
 	if err != nil {
 		return nil, err
 	}
 	p := &domainPolicy{db: db, released: released, owners: owners, grants: make(map[string]storage.HostOwner)}
-	// A newer container may have failed before it ever served traffic.
-	// Recover the latest protected claim per name across all replicas.
+	// The newest container may have failed before serving traffic, so recovery
+	// considers protected claims across all replicas.
 	seed := make(map[string]storage.HostOwner)
 	for _, c := range containers {
 		labels, err := config.ParseContainerLabels(c.Labels)
@@ -166,8 +166,8 @@ func (p *routePublisher) admitDomains(target config.TargetConfig, id string, all
 	return nil
 }
 
-// Persist new claims before pushing a snapshot. A later fallback to a public
-// container of the same application must not undo a protection.
+// Saving claims before publication prevents a fallback to an older public container
+// from undoing protection.
 func (p *domainPolicy) protect(active map[string]Deployment) error {
 	add := make(map[string]storage.HostOwner)
 	for app, d := range active {
@@ -192,8 +192,8 @@ func (p *domainPolicy) protect(active map[string]Deployment) error {
 	return p.update(add, nil)
 }
 
-// A failed deployment should keep its route until an authorized replacement
-// takes over. The other protected names remain reserved independently.
+// A failed deployment retains its route until an authorized replacement takes over.
+// Other protected names remain reserved independently.
 func (p domainPolicy) superseded(names []string, active map[string]Deployment) bool {
 	for _, host := range names {
 		if p.released[host] {

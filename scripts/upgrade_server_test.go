@@ -404,7 +404,6 @@ func TestUpgradeServerDoesNotTouchProxyOnHaloydUpgrade(t *testing.T) {
 		t.Fatalf("expected successful upgrade, got %v:\n%s", err, output)
 	}
 
-	// The whole point of the split: upgrading haloyd never stops the proxy.
 	log := readFile(t, f.logPath)
 	if strings.Contains(log, "haloy-proxy stop") || strings.Contains(log, "stop haloy-proxy") {
 		t.Fatalf("haloyd upgrade must not stop haloy-proxy, got log:\n%s", log)
@@ -420,8 +419,7 @@ func TestUpgradeServerDoesNotTouchProxyOnHaloydUpgrade(t *testing.T) {
 func TestUpgradeServerNotesStaleCompatibleProxy(t *testing.T) {
 	f := newUpgradeFixture(t)
 
-	// Proxy is compatible (generation/schema satisfied) but two releases
-	// behind: the script must say so instead of silently leaving it.
+	// The installed proxy is compatible but two releases behind.
 	output, err := runUpgradeScript(t, f)
 	if err != nil {
 		t.Fatalf("expected successful upgrade, got %v:\n%s", err, output)
@@ -585,7 +583,6 @@ func TestUpgradeServerProxyComponentEnvVar(t *testing.T) {
 		t.Fatalf("haloyd binary must be untouched on proxy upgrade, got:\n%s", got)
 	}
 
-	// Invalid COMPONENT env var must fail fast before touching services.
 	fBad := newUpgradeFixture(t)
 	output, err = runUpgradeScript(t, fBad, "COMPONENT=bogus")
 	if err == nil {
@@ -675,8 +672,7 @@ func TestUpgradeServerMigratesPreSplitInstall(t *testing.T) {
 		t.Fatalf("expected upgraded haloyd binary, got:\n%s", got)
 	}
 
-	// Ordering: stop old haloyd (releases 80/443), start proxy immediately,
-	// then start new haloyd.
+	// The old daemon and the new proxy both bind ports 80 and 443.
 	log := readFile(t, f.logPath)
 	stopHaloyd := strings.Index(log, "systemctl stop haloyd")
 	startProxy := strings.Index(log, "systemctl start haloy-proxy")
@@ -726,8 +722,6 @@ func TestUpgradeServerMigrationRollsBackWhenProxyStartFails(t *testing.T) {
 		t.Fatalf("expected rollback output, got:\n%s", output)
 	}
 
-	// haloyd binary and unit must be back to the pre-split state, and haloyd
-	// must be restarted so the server keeps serving traffic the old way.
 	if got := readFile(t, f.haloydPath); !strings.Contains(got, "v1.0.0") {
 		t.Fatalf("expected rollback to keep old haloyd binary, got:\n%s", got)
 	}
@@ -739,8 +733,8 @@ func TestUpgradeServerMigrationRollsBackWhenProxyStartFails(t *testing.T) {
 		t.Fatalf("expected rollback restart of haloyd, got log:\n%s", log)
 	}
 
-	// The partial proxy install must be fully undone, otherwise the next run
-	// would treat the server as already split and never start the proxy.
+	// A leftover proxy would make the next run misidentify the installation as already
+	// migrated.
 	if _, err := os.Stat(f.proxyPath); !os.IsNotExist(err) {
 		t.Fatalf("expected rollback to remove the proxy binary, stat err=%v", err)
 	}
@@ -761,7 +755,6 @@ func TestUpgradeServerRetryAfterFailedMigrationMigratesAgain(t *testing.T) {
 		t.Fatal("expected first migration attempt to fail")
 	}
 
-	// The retry must detect the pre-split install again and migrate.
 	output, err := runUpgradeScript(t, f)
 	if err != nil {
 		t.Fatalf("expected retry to migrate successfully, got %v:\n%s", err, output)
@@ -783,7 +776,6 @@ func TestUpgradeServerRetryAfterFailedMigrationMigratesAgain(t *testing.T) {
 func TestUpgradeServerMigrationRollbackRestoresSetcapOnOpenRC(t *testing.T) {
 	f := newUpgradeFixtureWithOptions(t, false)
 
-	// OpenRC uses an init script instead of a systemd unit.
 	oldInit := "#!/sbin/openrc-run\n# OLD pre-split haloyd script\n"
 	initPath := filepath.Join(f.root, "haloyd")
 	if err := os.WriteFile(initPath, []byte(oldInit), 0o755); err != nil {
@@ -807,8 +799,8 @@ func TestUpgradeServerMigrationRollbackRestoresSetcapOnOpenRC(t *testing.T) {
 		t.Fatalf("expected haloyd init script restored, got:\n%s", got)
 	}
 
-	// The restored pre-split haloyd binds 80/443 itself and cp -p drops the
-	// capability xattr, so rollback must re-grant it.
+	// cp -p drops the capability that the restored daemon needs to bind ports 80 and
+	// 443.
 	log := readFile(t, f.logPath)
 	if !strings.Contains(log, "setcap cap_net_bind_service=+ep "+f.haloydPath) {
 		t.Fatalf("expected setcap re-applied to restored haloyd, got log:\n%s", log)

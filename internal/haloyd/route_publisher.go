@@ -28,9 +28,7 @@ type routePublisher struct {
 	// acknowledged publication, so the warning is logged once per transition
 	// instead of on every publication.
 	starved map[string]bool
-	// logger is the daemon logger. Publications are triggered by deployments
-	// of unrelated apps and by the health monitor, so messages about an app's
-	// backends must not go to the caller's log stream.
+	// A publication can affect apps outside the triggering deployment.
 	logger *slog.Logger
 }
 
@@ -108,8 +106,8 @@ func (p *routePublisher) publishLocked(ctx context.Context) error {
 		if p.starved[app] {
 			p.log().Info("App has healthy backends again", "app", app, "healthy_instances", len(instances))
 		}
-		// An unrelated route may still be serving this app. Don't retire
-		// its old containers while any protected host is in conflict.
+		// A conflict on one protected host can leave other routes serving this app's
+		// old containers.
 		if len(p.blocked[app]) != 0 {
 			continue
 		}

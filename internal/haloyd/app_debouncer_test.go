@@ -55,8 +55,6 @@ func TestAppDebouncerMergesEvents(t *testing.T) {
 	})
 }
 
-// TestAppDebouncerMaxWait verifies that a steady stream of events (e.g. a
-// crash-looping container) cannot postpone the debounced event forever.
 func TestAppDebouncerMaxWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		output := make(chan debouncedAppEvent, 1)
@@ -86,16 +84,12 @@ func TestAppDebouncerMaxWait(t *testing.T) {
 
 		select {
 		case <-output:
-			// Fired despite events arriving faster than the debounce delay.
 		case <-time.After(time.Second):
 			t.Fatal("debounced event never fired while events kept arriving")
 		}
 	})
 }
 
-// TestAppDebouncerNoDeadlock verifies that a signalDone blocked on an
-// undrained output channel does not hold the mutex, so captureEvent stays
-// non-blocking.
 func TestAppDebouncerNoDeadlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		output := make(chan debouncedAppEvent) // unbuffered, never drained
@@ -104,8 +98,7 @@ func TestAppDebouncerNoDeadlock(t *testing.T) {
 
 		d.captureEvent("app-a", testEvent(events.ActionDie, "01aaa"))
 
-		// Advance past the debounce delay and wait until signalDone is durably
-		// blocked trying to send on the unbuffered output channel.
+		// The next event arrives while signalDone is blocked on output.
 		time.Sleep(10 * time.Millisecond)
 		synctest.Wait()
 

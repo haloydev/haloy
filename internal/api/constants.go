@@ -9,8 +9,8 @@ const (
 	// which can take several minutes for large images on slow disks.
 	imageLoadTimeout = 10 * time.Minute
 
-	// maxLayerUploadBytes caps a single layer blob upload. Disk preflight handles
-	// well-behaved clients; this bounds chunked bodies with no Content-Length.
+	// maxLayerUploadBytes caps uploads even when the disk space check lacks a
+	// Content-Length.
 	maxLayerUploadBytes = 16 << 30 // 16 GiB
 
 	// maxJSONBodyBytes caps JSON request bodies on image endpoints. The largest

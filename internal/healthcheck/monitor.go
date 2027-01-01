@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	maxConcurrentChecks = 10 // Maximum concurrent health checks
+	maxConcurrentChecks = 10
 )
 
 // HealthMonitor runs continuous health checks in the background.
@@ -26,7 +26,6 @@ type HealthMonitor struct {
 	stoppedCh chan struct{}
 }
 
-// NewHealthMonitor creates a new health monitor.
 func NewHealthMonitor(
 	config Config,
 	targetProvider TargetProvider,
@@ -72,11 +71,9 @@ func (m *HealthMonitor) Stop() {
 	stoppedCh := m.stoppedCh
 	m.mu.Unlock()
 
-	// Wait for the run loop to finish
 	<-stoppedCh
 }
 
-// run is the main monitoring loop.
 func (m *HealthMonitor) run() {
 	defer close(m.stoppedCh)
 
@@ -86,7 +83,6 @@ func (m *HealthMonitor) run() {
 		"rise", m.config.Rise,
 		"timeout", m.config.Timeout)
 
-	// Run initial check immediately
 	m.runCheck()
 
 	ticker := time.NewTicker(m.config.Interval)
@@ -103,9 +99,7 @@ func (m *HealthMonitor) run() {
 	}
 }
 
-// runCheck performs a single round of health checks on all targets.
 func (m *HealthMonitor) runCheck() {
-	// Get current targets from provider
 	targets := m.targetProvider.GetHealthCheckTargets()
 	before := m.stateTracker.GetUnhealthyTargets()
 	m.stateTracker.SyncTargets(targets)
@@ -117,14 +111,11 @@ func (m *HealthMonitor) runCheck() {
 		return
 	}
 
-	// Create a context with timeout for the entire check round
 	ctx, cancel := context.WithTimeout(context.Background(), m.config.Interval)
 	defer cancel()
 
-	// Run health checks concurrently
 	results := m.checker.CheckAll(ctx, targets, maxConcurrentChecks)
 
-	// Process results and track state changes
 	var stateChanged bool
 	for _, result := range results {
 		if m.stateTracker.RecordResult(result) {
@@ -133,21 +124,18 @@ func (m *HealthMonitor) runCheck() {
 		}
 	}
 
-	// Log check summary at debug level
 	total, healthy, unhealthy := m.stateTracker.GetStats()
 	m.logger.Debug("Health check completed",
 		"total", total,
 		"healthy", healthy,
 		"unhealthy", unhealthy)
 
-	// If any state changed, notify the config updater
 	after := m.stateTracker.GetUnhealthyTargets()
 	if stateChanged || len(before) != len(after) {
 		m.configUpdater.OnHealthChange(after)
 	}
 }
 
-// logStateChange logs a health state transition.
 func (m *HealthMonitor) logStateChange(result Result) {
 	state := m.stateTracker.GetState(result.Target.ID)
 	if state == StateHealthy {

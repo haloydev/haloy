@@ -20,7 +20,7 @@ type DeployRequest struct {
 	DomainPolicy
 	DeploymentID string              `json:"deploymentID"`
 	TargetConfig config.TargetConfig `json:"targetConfig"`
-	// DeployConfig without resolved secrets and with target extracted. Saved on server for rollbacks
+	// RollbackDeployConfig preserves secret references for later resolution.
 	RollbackDeployConfig config.DeployConfig `json:"rollbackDeployConfig"`
 }
 
@@ -98,9 +98,9 @@ type RegistriesResponse struct {
 }
 
 type ExecRequest struct {
-	Command       []string `json:"command"`                 // Required: command to execute
-	ContainerID   string   `json:"containerId,omitempty"`   // Optional: specific container ID
-	AllContainers bool     `json:"allContainers,omitempty"` // Optional: run on all containers
+	Command       []string `json:"command"`
+	ContainerID   string   `json:"containerId,omitempty"`
+	AllContainers bool     `json:"allContainers,omitempty"`
 }
 
 type ExecResult struct {
@@ -108,45 +108,41 @@ type ExecResult struct {
 	ExitCode    int    `json:"exitCode"`
 	Stdout      string `json:"stdout"`
 	Stderr      string `json:"stderr"`
-	Error       string `json:"error,omitempty"` // Set if exec failed for this container
+	Error       string `json:"error,omitempty"`
 }
 
 type ExecResponse struct {
 	Results []ExecResult `json:"results"`
 }
 
-// LayerCheckRequest is sent by client to query which layers already exist on server
 type LayerCheckRequest struct {
 	Digests []string `json:"digests"`
 }
 
-// LayerCheckResponse tells client which layers are missing
 type LayerCheckResponse struct {
 	Missing []string `json:"missing"`
 	Exists  []string `json:"exists"`
 }
 
-// LayerUploadResponse confirms a layer was stored
 type LayerUploadResponse struct {
 	Digest string `json:"digest"`
 	Size   int64  `json:"size"`
 }
 
-// ImageManifestEntry represents one entry from docker save manifest.json
+// ImageManifestEntry represents one entry in the manifest.json produced by docker
+// save.
 type ImageManifestEntry struct {
 	Config   string   `json:"Config"`
 	RepoTags []string `json:"RepoTags"`
 	Layers   []string `json:"Layers"`
 }
 
-// ImageAssembleRequest contains metadata to reassemble an image from layers
 type ImageAssembleRequest struct {
 	ImageRef string             `json:"imageRef"`
 	Config   []byte             `json:"config"`
 	Manifest ImageManifestEntry `json:"manifest"`
 }
 
-// ImageAssembleResponse confirms image was loaded
 type ImageAssembleResponse struct {
 	Success bool   `json:"success"`
 	Message string `json:"message"`

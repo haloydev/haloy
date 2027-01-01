@@ -22,10 +22,8 @@ const (
 	stderrTailLimit = 8 * 1024
 )
 
-// ExitError is returned by RunCLICommandInDir when the command ran but exited
-// non-zero. StderrTail holds the last portion of the command's stderr so
-// callers can classify failures; it is not part of the error message because
-// the stderr was already streamed to the terminal.
+// ExitError reports a nonzero exit status. StderrTail lets callers classify failures
+// without repeating output already streamed to the terminal.
 type ExitError struct {
 	Name       string
 	ExitCode   int
@@ -64,7 +62,7 @@ type CLICommandOptions struct {
 	WaitDelay   time.Duration
 }
 
-// RunShellCommand - for shell commands with pipes, variables, etc.
+// RunCommand runs a command through the shell in workDir.
 func RunCommand(ctx context.Context, command, workDir string) error {
 	if strings.TrimSpace(command) == "" {
 		return fmt.Errorf("empty command")

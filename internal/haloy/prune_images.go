@@ -220,10 +220,8 @@ func isLocalDockerDiskFullError(err error) bool {
 		strings.Contains(msg, "not enough space")
 }
 
-// withLocalDockerDiskFullHint appends guidance when a local docker command
-// (build, save) failed because the machine running the CLI is out of disk
-// space. Haloy only informs; freeing space is left to the user because local
-// images and build caches may belong to other projects.
+// Local images and build caches can belong to other projects, so the CLI only suggests
+// how to free space.
 func withLocalDockerDiskFullHint(err error) error {
 	if !isLocalDockerDiskFullError(err) {
 		return err

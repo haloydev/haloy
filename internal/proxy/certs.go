@@ -37,7 +37,6 @@ type CertManager struct {
 	routes atomic.Pointer[Config]
 }
 
-// NewCertManager creates a new certificate manager.
 func NewCertManager(certDir string, logger *slog.Logger) (*CertManager, error) {
 	cm := &CertManager{
 		certDir: certDir,
@@ -46,14 +45,12 @@ func NewCertManager(certDir string, logger *slog.Logger) (*CertManager, error) {
 	empty := make(map[string]*tls.Certificate)
 	cm.certs.Store(&empty)
 
-	// Generate default self-signed certificate for connections without SNI
 	defaultCert, err := generateSelfSignedCert()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate default certificate: %w", err)
 	}
 	cm.defaultCert = defaultCert
 
-	// Initial load of certificates
 	if err := cm.loadAllCertificates(); err != nil {
 		return nil, fmt.Errorf("failed to load certificates: %w", err)
 	}
@@ -61,7 +58,6 @@ func NewCertManager(certDir string, logger *slog.Logger) (*CertManager, error) {
 	return cm, nil
 }
 
-// generateSelfSignedCert creates a self-signed certificate for use when no SNI is provided.
 func generateSelfSignedCert() (*tls.Certificate, error) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -79,7 +75,7 @@ func generateSelfSignedCert() (*tls.Certificate, error) {
 			Organization: []string{"Haloy Default"},
 		},
 		NotBefore:             time.Now(),
-		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour), // 10 years
+		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -146,9 +142,8 @@ func wildcardDomain(domain string) string {
 	return "*." + rest
 }
 
-// validCertHostname reports whether name is a plausible DNS hostname. The SNI
-// value is attacker-controlled and used to build certificate file paths, so
-// anything that could escape the certificate directory must be rejected.
+// validCertHostname restricts client-supplied SNI values used in certificate paths to
+// prevent directory traversal.
 func validCertHostname(name string) bool {
 	if name == "" || len(name) > 253 {
 		return false
@@ -167,13 +162,11 @@ func validCertHostname(name string) bool {
 	return true
 }
 
-// GetCertificate implements the tls.Config.GetCertificate callback.
-// It returns the certificate for the given SNI hostname.
+// GetCertificate tries the SNI hostname, canonical domain and wildcard before falling
+// back to the self-signed certificate.
 func (cm *CertManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	serverName := strings.ToLower(hello.ServerName)
 	if !validCertHostname(serverName) {
-		// No SNI (scanners/bots) or a malformed name: return the default
-		// self-signed cert. The request is rejected at the HTTP handler level.
 		return cm.defaultCert, nil
 	}
 
@@ -187,8 +180,8 @@ func (cm *CertManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certific
 		canonical = route.Canonical
 	}
 
-	// Check disk on each cache miss before considering a less specific match.
-	// A new PEM can appear between reloads while a fallback is already cached.
+	// A new PEM can appear between reloads even when a less specific certificate is
+	// already cached.
 	if cert, err := cm.lookupCertificate(serverName); err == nil {
 		return cert, nil
 	}
@@ -203,7 +196,6 @@ func (cm *CertManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certific
 		}
 	}
 
-	// Return default cert for unknown domains - request will be rejected at HTTP layer
 	return cm.defaultCert, nil
 }
 
@@ -222,7 +214,6 @@ func (cm *CertManager) CertCount() int {
 	return len(*m)
 }
 
-// loadAllCertificates loads all .pem files from the certificate directory.
 func (cm *CertManager) loadAllCertificates() error {
 	entries, err := os.ReadDir(cm.certDir)
 	if err != nil {
@@ -245,7 +236,6 @@ func (cm *CertManager) loadAllCertificates() error {
 			continue
 		}
 
-		// Extract domain from filename (e.g., "example.com.pem" -> "example.com")
 		domain := strings.TrimSuffix(name, ".pem")
 		domain = strings.ToLower(domain)
 
@@ -269,7 +259,6 @@ func (cm *CertManager) loadAllCertificates() error {
 	return nil
 }
 
-// loadCertificate loads a certificate for a specific domain.
 func (cm *CertManager) loadCertificate(domain string) (*tls.Certificate, error) {
 	root, err := os.OpenRoot(cm.certDir)
 	if err != nil {

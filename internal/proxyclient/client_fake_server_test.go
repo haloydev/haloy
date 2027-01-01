@@ -90,7 +90,6 @@ func TestPushDeliversToControlServer(t *testing.T) {
 		t.Fatalf("server hash = %q, want %q", fc.hash(), snap.Hash())
 	}
 
-	// The snapshot file is written on every push.
 	loaded, err := proxywire.ReadSnapshotFile(filepath.Join(dataDir, constants.ProxyDir, constants.ProxySnapshotFileName))
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +121,6 @@ func TestReconcileRepushesWhenProxyOutOfSync(t *testing.T) {
 		t.Fatalf("server hash = %q, want %q after reconcile", fc.hash(), snap.Hash())
 	}
 
-	// A second reconcile with matching hashes must not push again.
 	client.reconcile(context.Background())
 	if fc.pushCount() != 1 {
 		t.Fatalf("pushes = %d, reconcile must be a no-op when in sync", fc.pushCount())

@@ -20,13 +20,10 @@ import (
 	"github.com/haloydev/haloy/internal/proxywire"
 )
 
-// TestClientAgainstRealControlServer wires the haloyd-side client to a real
-// control server, verifying the two packages agree on socket path, wire
-// format and endpoints.
 func TestClientAgainstRealControlServer(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	// Short base dir: the unix socket path must stay under ~104 bytes.
+	// Unix socket paths have a platform-specific length limit.
 	dataDir, err := os.MkdirTemp("", "haloy-int")
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +81,7 @@ func TestClientAgainstRealControlServer(t *testing.T) {
 		t.Fatalf("status = %+v", status)
 	}
 
-	// A policy-only change must reach both the live proxy and the file
-	// used on restart. An invalid replacement must leave both intact.
+	// Policy changes affect both live routes and the snapshot used on restart.
 	ca, err := os.ReadFile("../configloader/testdata/client-ca.pem")
 	if err != nil {
 		t.Fatal(err)
@@ -120,9 +116,8 @@ func TestClientAgainstRealControlServer(t *testing.T) {
 	}
 }
 
-// Moving from a public API domain to private access: the proxy starts with the
-// persisted public route and must drop it once haloyd pushes the new config,
-// while the CLI on the server keeps working through localhost.
+// Switching to private access removes the persisted public API route while preserving
+// localhost access.
 func TestRemovingAPIDomainDropsPersistedPublicRoute(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +129,7 @@ func TestRemovingAPIDomainDropsPersistedPublicRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Short base dir: the unix socket path must stay under ~104 bytes.
+	// Unix socket paths have a platform-specific length limit.
 	dataDir, err := os.MkdirTemp("", "haloy-int")
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +146,6 @@ func TestRemovingAPIDomainDropsPersistedPublicRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Start the proxy the way haloy-proxy boots: from the snapshot file.
 	certManager, err := proxy.NewCertManager(filepath.Join(dataDir, constants.CertStorageDir), logger)
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +223,6 @@ func TestRemovingAPIDomainDropsPersistedPublicRoute(t *testing.T) {
 	}
 	checkLocalhost()
 
-	// A proxy restart must not bring the route back.
 	persisted, err = proxywire.ReadSnapshotFile(snapshotPath)
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +232,6 @@ func TestRemovingAPIDomainDropsPersistedPublicRoute(t *testing.T) {
 	}
 }
 
-// freeAddrs returns two different free loopback addresses.
 func freeAddrs(t *testing.T) (string, string) {
 	t.Helper()
 	var addrs [2]string

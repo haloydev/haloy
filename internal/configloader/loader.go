@@ -33,8 +33,7 @@ func Load(
 
 	rawDeployConfig.Format = format
 
-	if len(rawDeployConfig.Targets) > 0 { // is multi target
-
+	if len(rawDeployConfig.Targets) > 0 {
 		if len(targets) == 0 && !allTargets {
 			return config.DeployConfig{}, "", errors.New("multiple targets available, please specify targets with --targets or use --all")
 		}
@@ -66,10 +65,8 @@ func mergeImage(targetConfig config.TargetConfig, images map[string]*config.Imag
 	}
 
 	if targetConfig.Image != nil {
-		// If base image exists, merge the override with the base
 		if baseImage != nil {
-			merged := *baseImage // Copy base image
-			// Override with target's image fields if they are set
+			merged := *baseImage
 			if targetConfig.Image.Repository != "" {
 				merged.Repository = targetConfig.Image.Repository
 			}
@@ -104,7 +101,8 @@ func mergeImage(targetConfig config.TargetConfig, images map[string]*config.Imag
 		if !exists || img == nil {
 			return nil, fmt.Errorf("named image '%s' not found in images map", targetConfig.ImageKey)
 		}
-		// Presets, defaults and build arguments must stay local to this target.
+		// A private copy isolates defaults and build arguments from other
+		// targets.
 		var resolved config.Image
 		if err := copier.CopyWithOption(&resolved, img, copier.Option{DeepCopy: true}); err != nil {
 			return nil, fmt.Errorf("copy named image '%s': %w", targetConfig.ImageKey, err)
@@ -135,12 +133,12 @@ func mergeEnvArrays(deployConfigEnv, targetConfigEnv []config.EnvVar) []config.E
 	}
 
 	for _, envVar := range targetConfigEnv {
-		mergedMap[envVar.Name] = envVar // override deployConfig if exists
+		mergedMap[envVar.Name] = envVar
 	}
 
 	mergedEnv := make([]config.EnvVar, 0, len(mergedMap))
 
-	// Preserve order defined in deployConfigEnv (base)
+	// Overrides retain their base positions. New variables follow in target order.
 	for _, envVar := range deployConfigEnv {
 		if mergedEnvVar, exists := mergedMap[envVar.Name]; exists {
 			mergedEnv = append(mergedEnv, mergedEnvVar)
@@ -148,7 +146,6 @@ func mergeEnvArrays(deployConfigEnv, targetConfigEnv []config.EnvVar) []config.E
 		}
 	}
 
-	// Add remaining env vars from targetConfigEnv in their original order
 	for _, envVar := range targetConfigEnv {
 		if mergedEnvVar, exists := mergedMap[envVar.Name]; exists {
 			mergedEnv = append(mergedEnv, mergedEnvVar)
@@ -159,11 +156,8 @@ func mergeEnvArrays(deployConfigEnv, targetConfigEnv []config.EnvVar) []config.E
 	return mergedEnv
 }
 
-// MergeToTarget merges the global DeployConfig into a specific TargetConfig.
-// The configuration hierarchy is (from highest to lowest specificity):
-// 1. Target Config (explicitly set in the 'targets' map)
-// 2. Preset Defaults (applied if fields are empty)
-// 3. Global DeployConfig (applied if fields are still empty)
+// MergeToTarget combines target and global settings, then applies defaults and
+// resolves build arguments.
 func MergeToTarget(deployConfig config.DeployConfig, targetConfig config.TargetConfig, targetName, format string) (config.TargetConfig, error) {
 	var tc config.TargetConfig
 	if err := copier.Copy(&tc, &targetConfig); err != nil {
@@ -212,15 +206,10 @@ func MergeToTarget(deployConfig config.DeployConfig, targetConfig config.TargetC
 		tc.Domains = deployConfig.Domains
 	}
 
-	// Merge Env arrays if the target has an explicit Env block, otherwise inherit (which is handled by copier)
-	// Only merge if both base and target have elements. If target.Env is nil (copied from targetConfig, which is nil),
-	// it will inherit the base config value. If target.Env is non-nil (meaning it was set explicitly in the target block,
-	// even if empty), we proceed to merge with the base.
 	if len(targetConfig.Env) > 0 || len(deployConfig.Env) > 0 {
 		mergedEnv := mergeEnvArrays(deployConfig.Env, targetConfig.Env)
 		tc.Env = mergedEnv
 	} else if tc.Env == nil {
-		// Fallback to base config if nothing was explicitly set on target
 		tc.Env = deployConfig.Env
 	}
 
@@ -276,7 +265,6 @@ func MergeToTarget(deployConfig config.DeployConfig, targetConfig config.TargetC
 func applyPreset(tc *config.TargetConfig) error {
 	switch tc.Preset {
 	case "":
-		// No preset, nothing to apply
 		return nil
 	case config.PresetDatabase:
 		if tc.DeploymentStrategy == "" {
@@ -318,7 +306,6 @@ func applyPreset(tc *config.TargetConfig) error {
 	return nil
 }
 
-// normalizeTargetConfig applies default values to a target config
 func normalizeTargetConfig(tc *config.TargetConfig) {
 	if tc.Server == "" {
 		tc.Server = "localhost"
@@ -332,8 +319,7 @@ func normalizeTargetConfig(tc *config.TargetConfig) {
 	}
 
 	if tc.Image.Repository == "" {
-		// A partial image block without an explicit repository should inherit the
-		// same local-build defaults as an omitted image field.
+		// An empty repository uses the local build defaults.
 		tc.Image.Repository = tc.Name
 		if tc.Image.Build == nil && tc.Image.BuildConfig == nil {
 			tc.Image.Build = new(true)
@@ -360,9 +346,7 @@ func normalizeTargetConfig(tc *config.TargetConfig) {
 		}
 	}
 
-	// A target without domains has no route through the proxy and no stable
-	// address under dynamic container names, so a rolling cutover cannot hand
-	// traffic over. Replace is the only strategy that works for it.
+	// Without a domain the proxy has no route to switch during a rolling deployment.
 	if tc.DeploymentStrategy == "" && len(tc.Domains) == 0 {
 		tc.DeploymentStrategy = config.DeploymentStrategyReplace
 	}
@@ -394,14 +378,13 @@ func normalizeTargetConfig(tc *config.TargetConfig) {
 	}
 }
 
-// mergeBuildArgsFromEnv expands environment variables marked with BuildArg: true into the image's BuildConfig.Args.
-// If a build arg with the same name already exists, the explicit build arg takes precedence (no override).
+// mergeBuildArgsFromEnv fills in build arguments from marked environment variables.
+// Explicit arguments take precedence.
 func mergeBuildArgsFromEnv(tc *config.TargetConfig) error {
 	if tc.Image == nil || !tc.Image.ShouldBuild() {
 		return nil
 	}
 
-	// Collect env vars that should be build args
 	var envBuildArgs []config.EnvVar
 	for _, env := range tc.Env {
 		if env.BuildArg {
@@ -417,16 +400,13 @@ func mergeBuildArgsFromEnv(tc *config.TargetConfig) error {
 		tc.Image.BuildConfig = &config.BuildConfig{}
 	}
 
-	// Build a set of existing build arg names for conflict detection
 	existingArgs := make(map[string]struct{})
 	for _, arg := range tc.Image.BuildConfig.Args {
 		existingArgs[arg.Name] = struct{}{}
 	}
 
-	// Add env vars as build args (explicit build args take precedence)
 	for _, env := range envBuildArgs {
 		if _, exists := existingArgs[env.Name]; exists {
-			// Explicit build arg already exists, skip (explicit takes precedence)
 			continue
 		}
 
@@ -544,8 +524,7 @@ func LoadRawDeployConfig(configPath string) (config.DeployConfig, string, error)
 	decoderConfig := &mapstructure.DecoderConfig{
 		TagName: format,
 		Result:  &deployConfig,
-		// This ensures that embedded structs with inline tags work properly
-		Squash: true,
+		Squash:  true,
 		DecodeHook: mapstructure.ComposeDecodeHookFunc(
 			config.PortDecodeHook(),
 			config.ImageDecodeHook(),
@@ -570,30 +549,23 @@ var (
 	supportedConfigNames = []string{"haloy.json", "haloy.yaml", "haloy.yml", "haloy.toml"}
 )
 
-// FindConfigFile finds a haloy config file based on the given path
-// It supports:
-// - Full path to a config file
-// - Directory containing a haloy config file
-// - Relative paths
+// FindConfigFile resolves a config file or searches a directory. An empty path selects
+// the current directory.
 func FindConfigFile(path string) (string, error) {
-	// If no path provided, use current directory
 	if path == "" {
 		path = "."
 	}
 
-	// Convert to absolute path
 	absPath, err := filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("failed to get absolute path: %w", err)
 	}
 
-	// Check if the path exists
 	stat, err := os.Stat(absPath)
 	if err != nil {
 		return "", fmt.Errorf("config file not found in path '%s'", absPath)
 	}
 
-	// If it's a file, validate it's a supported extension
 	if !stat.IsDir() {
 		ext := filepath.Ext(absPath)
 		if !slices.Contains(supportedExtensions, ext) {
@@ -602,7 +574,6 @@ func FindConfigFile(path string) (string, error) {
 		return absPath, nil
 	}
 
-	// If it's a directory, look for haloy config files
 	for _, configName := range supportedConfigNames {
 		configPath := filepath.Join(absPath, configName)
 		if _, err := os.Stat(configPath); err == nil {
@@ -610,7 +581,6 @@ func FindConfigFile(path string) (string, error) {
 		}
 	}
 
-	// Get the directory name for the error (use base name if path is ".")
 	dirName := path
 	if path == "." {
 		if cwd, err := os.Getwd(); err == nil {

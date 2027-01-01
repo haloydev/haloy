@@ -55,7 +55,7 @@ func ResolveImageBuilds(targets map[string]config.TargetConfig) (
 		pushStrategy := image.GetEffectivePushStrategy()
 		if pushStrategy == config.BuildPushOptionServer {
 			if helpers.IsLocalhost(target.Server) {
-				// Localhost: image already in shared Docker daemon after build, skip upload
+				// Local builds already share the server's Docker daemon.
 				localBuilds[imageRef] = append(localBuilds[imageRef], &target)
 			} else {
 				uploads[imageRef] = append(uploads[imageRef], &target)
@@ -68,7 +68,6 @@ func ResolveImageBuilds(targets map[string]config.TargetConfig) (
 	return builds, pushes, uploads, localBuilds
 }
 
-// BuildImage builds a Docker image using the provided image configuration
 func BuildImage(ctx context.Context, imageRef string, image *config.Image, configPath string) error {
 	ui.Info("Building image %s", imageRef)
 
@@ -77,8 +76,6 @@ func BuildImage(ctx context.Context, imageRef string, image *config.Image, confi
 		buildConfig = &config.BuildConfig{}
 	}
 
-	// Resolve context and dockerfile to absolute paths and verify they exist
-	// before invoking docker, so a bad path fails with a clear error.
 	paths, err := resolveBuildPaths(configPath, buildConfig)
 	if err != nil {
 		return err
@@ -89,7 +86,7 @@ func BuildImage(ctx context.Context, imageRef string, image *config.Image, confi
 	args := []string{"build", "-f", paths.Dockerfile}
 
 	if buildConfig.Platform == "" {
-		buildConfig.Platform = "linux/amd64" // most widely used platform and a common pitfall
+		buildConfig.Platform = "linux/amd64"
 	}
 	args = append(args, "--platform", buildConfig.Platform)
 
@@ -97,15 +94,14 @@ func BuildImage(ctx context.Context, imageRef string, image *config.Image, confi
 		if buildArg.Value != "" {
 			args = append(args, "--build-arg", fmt.Sprintf("%s=%s", buildArg.Name, buildArg.Value))
 		} else {
-			// If no value specified, pass the build arg name only (Docker will use env var)
+			// Docker reads a build argument from the environment when given only its
+			// name.
 			args = append(args, "--build-arg", buildArg.Name)
 		}
 	}
 
-	// Add image tag
 	args = append(args, "-t", imageRef)
 
-	// Add build context as the last argument
 	args = append(args, paths.ContextDir)
 
 	if err := runCLICommandInDir(ctx, workDir, "docker", args...); err != nil {
@@ -116,8 +112,6 @@ func BuildImage(ctx context.Context, imageRef string, image *config.Image, confi
 	return nil
 }
 
-// getBuilderWorkDir returns the directory containing the config file.
-// The build context is resolved relative to this directory.
 func getBuilderWorkDir(configPath string) string {
 	if configPath == "" || configPath == "." {
 		return "."
@@ -128,16 +122,12 @@ func getBuilderWorkDir(configPath string) string {
 	return filepath.Dir(configPath)
 }
 
-// imageUploadResponseTimeout bounds the wait for a response once a request is
-// sent. The server loads the image into Docker before responding, which it
-// allows to take up to 10 minutes (imageLoadTimeout in internal/api), so this
-// must be longer. It matches the proxy's apiResponseHeaderTimeout.
+// imageUploadResponseTimeout exceeds the API's imageLoadTimeout because Docker
+// finishes loading the image before the server responds.
 const imageUploadResponseTimeout = 15 * time.Minute
 
-// UploadImage uploads a Docker image to the specified server
-// It tries layer-based upload first (efficient), falls back to full tar upload.
-// Interrupting the command cancels the upload, so that the temporary files are
-// removed.
+// UploadImage transfers missing layers when supported, with a full tar fallback.
+// Interrupting the upload allows temporary file cleanup.
 func UploadImage(ctx context.Context, imageRef string, resolvedTargetConfigs []*config.TargetConfig) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -152,8 +142,8 @@ func UploadImage(ctx context.Context, imageRef string, resolvedTargetConfigs []*
 }
 
 func uploadImage(ctx context.Context, imageRef string, resolvedTargetConfigs []*config.TargetConfig) error {
-	// docker save may write to a temporary file of its own next to the image
-	// tar, so remove the whole directory afterwards.
+	// Docker can leave its own temporary file beside the tar after an interrupted
+	// save.
 	tempDir, err := os.MkdirTemp("", "haloy-upload-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary directory: %w", err)
@@ -246,35 +236,29 @@ func hasCapability(capabilities serverCapabilities, capability string) bool {
 	return ok
 }
 
-// uploadImageLayered uploads an image using layer-based transfer
 func uploadImageLayered(ctx context.Context, api *apiclient.APIClient, imageRef, tarPath string, supportsImagePreflight bool) error {
-	// Parse the image tar to extract manifest, config, and layers
 	manifest, configData, layers, err := parseImageTar(tarPath)
 	if err != nil {
 		return fmt.Errorf("failed to parse image tar: %w", err)
 	}
 
-	// Legacy docker save layouts name layer directories by chain ID, not content
-	// digest, so server-side digest verification can never succeed. Bail out
-	// before uploading anything; the caller falls back to a full tar upload.
+	// Legacy chain IDs fail server digest verification, so these images use the full
+	// tar fallback.
 	if !hasContentAddressedLayers(manifest) {
 		return fmt.Errorf("image tar uses a legacy docker save layout without content digests")
 	}
 
-	// Extract layer digests for checking
 	digests := make([]string, 0, len(layers))
 	for digest := range layers {
 		digests = append(digests, digest)
 	}
 
-	// Check which layers the server already has
 	checkReq := apitypes.LayerCheckRequest{Digests: digests}
 	checkResp, err := api.PostJSON[apitypes.LayerCheckResponse](ctx, "images/layers/check", checkReq)
 	if err != nil {
 		return fmt.Errorf("failed to check layers: %w", err)
 	}
 
-	// Report cache status
 	cachedCount := len(checkResp.Exists)
 	totalCount := len(digests)
 	missingCount := len(checkResp.Missing)
@@ -309,7 +293,6 @@ func uploadImageLayered(ctx context.Context, api *apiclient.APIClient, imageRef,
 			ui.Info("Server has %d/%d layers cached, uploading %d", cachedCount, totalCount, missingCount)
 		}
 
-		// Calculate total bytes to upload
 		var totalBytes int64
 		for _, digest := range checkResp.Missing {
 			if info, ok := layers[digest]; ok {
@@ -317,7 +300,6 @@ func uploadImageLayered(ctx context.Context, api *apiclient.APIClient, imageRef,
 			}
 		}
 
-		// Create progress bar
 		progress := ui.NewProgressBar(ui.ProgressBarConfig{
 			Description: "Uploading layers",
 			TotalBytes:  totalBytes,
@@ -325,9 +307,8 @@ func uploadImageLayered(ctx context.Context, api *apiclient.APIClient, imageRef,
 			ShowBytes:   true,
 		})
 
-		// Upload missing layers in parallel
 		g, gctx := errgroup.WithContext(ctx)
-		g.SetLimit(4) // Max 4 concurrent uploads
+		g.SetLimit(4)
 
 		for _, digest := range checkResp.Missing {
 			layerInfo, ok := layers[digest]
@@ -354,7 +335,6 @@ func uploadImageLayered(ctx context.Context, api *apiclient.APIClient, imageRef,
 		ui.Success("Uploaded %d layers", missingCount)
 	}
 
-	// Assemble the image on the server
 	assembleReq := apitypes.ImageAssembleRequest{
 		ImageRef: imageRef,
 		Config:   configData,
@@ -450,7 +430,6 @@ const layerUploadMaxRetries = 2
 
 var layerUploadInitialBackoff = 2 * time.Second // shortened in tests
 
-// layerUploadStatusError is an upload rejected by the server with an HTTP status.
 type layerUploadStatusError struct {
 	digest     string
 	statusCode int
@@ -521,7 +500,7 @@ func uploadSingleLayer(ctx context.Context, api *apiclient.APIClient, tarPath st
 		progress: progress,
 	}
 
-	// Roll back this attempt's progress on failure so a retry doesn't double-count.
+	// Failed attempts would otherwise count the same bytes again on retry.
 	fail := func(err error) error {
 		progress.Add(-trackedReader.count.Load())
 		return err
@@ -556,14 +535,12 @@ func uploadSingleLayer(ctx context.Context, api *apiclient.APIClient, tarPath st
 	return nil
 }
 
-// layerInfo holds information about a layer in the tar
 type layerInfo struct {
 	digest  string
 	tarPath string // path within the tar file
 	size    int64
 }
 
-// parseImageTar extracts manifest, config, and layer info from a docker save tar
 func parseImageTar(tarPath string) (apitypes.ImageManifestEntry, []byte, map[string]layerInfo, error) {
 	file, err := os.Open(tarPath)
 	if err != nil {
@@ -579,7 +556,7 @@ func parseImageTar(tarPath string) (apitypes.ImageManifestEntry, []byte, map[str
 	configName := ""
 	layers := make(map[string]layerInfo)
 
-	// First pass: read manifest to know what to look for
+	// The manifest identifies the config and layer paths for the second pass.
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
@@ -605,7 +582,6 @@ func parseImageTar(tarPath string) (apitypes.ImageManifestEntry, []byte, map[str
 			manifest = manifests[0]
 			configName = manifest.Config
 
-			// Map layer paths to their digests
 			for _, layerPath := range manifest.Layers {
 				digest := extractDigestFromPath(layerPath)
 				layers[digest] = layerInfo{
@@ -621,7 +597,7 @@ func parseImageTar(tarPath string) (apitypes.ImageManifestEntry, []byte, map[str
 		return apitypes.ImageManifestEntry{}, nil, nil, fmt.Errorf("manifest.json not found in tar")
 	}
 
-	// Second pass: read config and get layer sizes
+	// The second pass collects the config and layer sizes.
 	file.Seek(0, 0)
 	tr = tar.NewReader(file)
 
@@ -634,7 +610,6 @@ func parseImageTar(tarPath string) (apitypes.ImageManifestEntry, []byte, map[str
 			return apitypes.ImageManifestEntry{}, nil, nil, err
 		}
 
-		// Read config
 		if header.Name == configName {
 			configData, err = io.ReadAll(tr)
 			if err != nil {
@@ -642,7 +617,6 @@ func parseImageTar(tarPath string) (apitypes.ImageManifestEntry, []byte, map[str
 			}
 		}
 
-		// Update layer sizes
 		for digest, info := range layers {
 			if header.Name == info.tarPath {
 				info.size = header.Size
@@ -658,10 +632,7 @@ func parseImageTar(tarPath string) (apitypes.ImageManifestEntry, []byte, map[str
 	return manifest, configData, layers, nil
 }
 
-// hasContentAddressedLayers reports whether every manifest layer path encodes a
-// content digest (buildkit OCI blobs or sha256:-prefixed directories). Legacy
-// docker save layouts use chain IDs as directory names, which are not content
-// digests and cannot pass server-side verification.
+// hasContentAddressedLayers reports whether all layer paths contain content digests.
 func hasContentAddressedLayers(manifest apitypes.ImageManifestEntry) bool {
 	for _, layerPath := range manifest.Layers {
 		dir := path.Dir(layerPath)
@@ -676,32 +647,26 @@ func hasContentAddressedLayers(manifest apitypes.ImageManifestEntry) bool {
 	return true
 }
 
-// extractDigestFromPath extracts the sha256 digest from a layer path
 func extractDigestFromPath(layerPath string) string {
 	dir := path.Dir(layerPath)
 
-	// Handle modern Docker buildkit OCI format: blobs/sha256/<hash>
 	if dir == "blobs/sha256" {
 		hash := path.Base(layerPath)
 		return "sha256:" + hash
 	}
 
-	// Handle older buildkit format: blobs/sha256/<hash>/layer.tar
 	if after, ok := strings.CutPrefix(dir, "blobs/sha256/"); ok {
 		hash := after
 		return "sha256:" + hash
 	}
 
-	// Handle legacy format: sha256:<hash>/layer.tar
 	if strings.HasPrefix(dir, "sha256:") {
 		return dir
 	}
 
-	// Handle simple format: <hash>/layer.tar
 	return "sha256:" + dir
 }
 
-// openLayerFromTar opens a specific layer from the tar file for streaming
 func openLayerFromTar(tarPath, layerPath string) (io.ReadCloser, error) {
 	file, err := os.Open(tarPath)
 	if err != nil {
@@ -721,13 +686,11 @@ func openLayerFromTar(tarPath, layerPath string) (io.ReadCloser, error) {
 		}
 
 		if header.Name == layerPath {
-			// Return a reader that closes the underlying file when done
 			return &layerReader{Reader: tr, closer: file}, nil
 		}
 	}
 }
 
-// layerReader wraps a tar reader and closes the underlying file when closed
 type layerReader struct {
 	io.Reader
 	closer io.Closer

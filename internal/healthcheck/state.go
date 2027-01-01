@@ -19,11 +19,10 @@ type targetEntry struct {
 type StateTracker struct {
 	mu      sync.RWMutex
 	entries map[string]*targetEntry // keyed by target ID (container ID)
-	fall    int                     // failures needed to mark unhealthy
-	rise    int                     // successes needed to mark healthy
+	fall    int
+	rise    int
 }
 
-// NewStateTracker creates a new state tracker with the given thresholds.
 func NewStateTracker(fall, rise int) *StateTracker {
 	if fall < 1 {
 		fall = 1
@@ -38,9 +37,8 @@ func NewStateTracker(fall, rise int) *StateTracker {
 	}
 }
 
-// SyncTargets updates the tracked targets to match the provided list.
-// New targets are added with initial healthy state, stale targets are removed.
-// Returns true if any targets were added or removed.
+// SyncTargets starts new targets as healthy and reports additions and removals.
+// Changes to an existing target's address do not count.
 func (st *StateTracker) SyncTargets(targets []Target) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -48,22 +46,20 @@ func (st *StateTracker) SyncTargets(targets []Target) bool {
 	currentIDs := make(map[string]struct{}, len(targets))
 	changed := false
 
-	// Add new targets
 	for _, t := range targets {
 		currentIDs[t.ID] = struct{}{}
 		if _, exists := st.entries[t.ID]; !exists {
 			st.entries[t.ID] = &targetEntry{
 				Target: t,
-				State:  StateHealthy, // Assume healthy initially
+				State:  StateHealthy,
 			}
 			changed = true
 		} else {
-			// Update target info (IP/port might change on restart)
+			// A restart can change a target's IP or port.
 			st.entries[t.ID].Target = t
 		}
 	}
 
-	// Remove stale targets
 	for id := range st.entries {
 		if _, exists := currentIDs[id]; !exists {
 			delete(st.entries, id)
@@ -74,35 +70,30 @@ func (st *StateTracker) SyncTargets(targets []Target) bool {
 	return changed
 }
 
-// RecordResult updates the state based on a health check result.
-// Returns true if the target's state changed (healthy->unhealthy or vice versa).
+// RecordResult reports whether the result changed the target's health state.
 func (st *StateTracker) RecordResult(result Result) (stateChanged bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
 	entry, exists := st.entries[result.Target.ID]
 	if !exists {
-		// Target not tracked (probably removed between check and result)
+		// A target can disappear while a check is in flight.
 		return false
 	}
 
 	oldState := entry.State
 
 	if result.Healthy {
-		// Reset failure count, increment success count
 		entry.ConsecutiveFailures = 0
 		entry.ConsecutiveSuccesses++
 
-		// Check if we should mark as healthy
 		if entry.State == StateUnhealthy && entry.ConsecutiveSuccesses >= st.rise {
 			entry.State = StateHealthy
 		}
 	} else {
-		// Reset success count, increment failure count
 		entry.ConsecutiveSuccesses = 0
 		entry.ConsecutiveFailures++
 
-		// Check if we should mark as unhealthy
 		if entry.State == StateHealthy && entry.ConsecutiveFailures >= st.fall {
 			entry.State = StateUnhealthy
 		}
@@ -111,7 +102,6 @@ func (st *StateTracker) RecordResult(result Result) (stateChanged bool) {
 	return entry.State != oldState
 }
 
-// GetUnhealthyTargets returns all targets currently in unhealthy state.
 func (st *StateTracker) GetUnhealthyTargets() []Target {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
@@ -125,8 +115,7 @@ func (st *StateTracker) GetUnhealthyTargets() []Target {
 	return unhealthy
 }
 
-// GetState returns the current state of a target by ID.
-// Returns StateUnhealthy if the target is not found.
+// GetState returns StateUnhealthy for unknown targets.
 func (st *StateTracker) GetState(targetID string) TargetState {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
@@ -137,7 +126,6 @@ func (st *StateTracker) GetState(targetID string) TargetState {
 	return StateUnhealthy
 }
 
-// GetStats returns statistics about the tracked targets.
 func (st *StateTracker) GetStats() (total, healthy, unhealthy int) {
 	st.mu.RLock()
 	defer st.mu.RUnlock()

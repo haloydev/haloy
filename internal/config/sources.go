@@ -6,14 +6,12 @@ import (
 	"os"
 )
 
-// SourceReference defines a reference to a value from an external source.
-// Only one of its fields should be set.
+// SourceReference identifies either an environment variable or a secret.
 type SourceReference struct {
 	Env    string `json:"env,omitempty" yaml:"env,omitempty" toml:"env,omitempty"`
 	Secret string `json:"secret,omitempty" yaml:"secret,omitempty" toml:"secret,omitempty"`
 }
 
-// Validate ensures that exactly one source type is specified in the reference.
 func (sr *SourceReference) Validate() error {
 	hasEnv := sr.Env != ""
 	hasSecret := sr.Secret != ""
@@ -29,14 +27,12 @@ func (sr *SourceReference) Validate() error {
 	return nil
 }
 
-// ValueSource represents a value that can be a plaintext literal or a sourced reference.
-// Only one of its fields should be set.
+// ValueSource holds either a literal value or a reference to its source.
 type ValueSource struct {
 	Value string           `json:"value,omitempty" yaml:"value,omitempty" toml:"value,omitempty"`
 	From  *SourceReference `json:"from,omitempty" yaml:"from,omitempty" toml:"from,omitempty"`
 }
 
-// Validate ensures that the value is provided either as a literal or a 'From' reference, but not both.
 func (vs *ValueSource) Validate() error {
 	hasValue := vs.Value != ""
 	hasFrom := vs.From != nil

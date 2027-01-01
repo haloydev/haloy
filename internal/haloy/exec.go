@@ -44,7 +44,6 @@ Examples:
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 
-			// Get command args after '--'
 			dashIdx := cmd.ArgsLenAtDash()
 			if dashIdx == -1 || len(args) == 0 {
 				return fmt.Errorf("command required after '--' separator (e.g., haloy exec -- ls -la)")
@@ -78,7 +77,6 @@ Examples:
 				return err
 			}
 
-			// Build exec request
 			execReq := apitypes.ExecRequest{
 				Command:       execCommand,
 				AllContainers: allContainers,
@@ -176,7 +174,7 @@ func execInApp(ctx context.Context, targetConfig *config.TargetConfig, targetSer
 		}
 
 		if multipleResults {
-			ui.Basic("") // Empty line between results
+			ui.Basic("")
 		}
 	}
 

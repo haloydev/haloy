@@ -50,7 +50,6 @@ func TestStateTracker_SyncTargets_AddNew(t *testing.T) {
 		t.Errorf("tracking %d targets, want 2", len(st.entries))
 	}
 
-	// New targets should start as healthy
 	if _, healthy, _ := st.GetStats(); healthy != 2 {
 		t.Errorf("%d targets are healthy, want 2", healthy)
 	}
@@ -59,14 +58,12 @@ func TestStateTracker_SyncTargets_AddNew(t *testing.T) {
 func TestStateTracker_SyncTargets_RemoveStale(t *testing.T) {
 	st := NewStateTracker(3, 2)
 
-	// Add initial targets
 	st.SyncTargets([]Target{
 		{ID: "a"},
 		{ID: "b"},
 		{ID: "c"},
 	})
 
-	// Remove one target
 	changed := st.SyncTargets([]Target{
 		{ID: "a"},
 		{ID: "c"},
@@ -80,7 +77,6 @@ func TestStateTracker_SyncTargets_RemoveStale(t *testing.T) {
 		t.Errorf("tracking %d targets, want 2", len(st.entries))
 	}
 
-	// Verify 'b' was removed
 	state := st.GetState("b")
 	if state != StateUnhealthy {
 		t.Error("Removed target should return StateUnhealthy")
@@ -94,7 +90,6 @@ func TestStateTracker_SyncTargets_UpdateExisting(t *testing.T) {
 		{ID: "a", IP: "10.0.0.1"},
 	})
 
-	// Update IP
 	changed := st.SyncTargets([]Target{
 		{ID: "a", IP: "10.0.0.2"},
 	})
@@ -113,12 +108,11 @@ func TestStateTracker_SyncTargets_UpdateExisting(t *testing.T) {
 }
 
 func TestStateTracker_RecordResult_HealthyToUnhealthy(t *testing.T) {
-	st := NewStateTracker(3, 2) // fall=3, rise=2
+	st := NewStateTracker(3, 2)
 
 	target := Target{ID: "a"}
 	st.SyncTargets([]Target{target})
 
-	// Record 2 failures - should still be healthy
 	st.RecordResult(Result{Target: target, Healthy: false, Err: errors.New("fail")})
 	st.RecordResult(Result{Target: target, Healthy: false, Err: errors.New("fail")})
 
@@ -126,7 +120,6 @@ func TestStateTracker_RecordResult_HealthyToUnhealthy(t *testing.T) {
 		t.Error("Target should still be healthy after 2 failures (fall=3)")
 	}
 
-	// Third failure should mark unhealthy
 	changed := st.RecordResult(Result{Target: target, Healthy: false, Err: errors.New("fail")})
 
 	if !changed {
@@ -138,26 +131,23 @@ func TestStateTracker_RecordResult_HealthyToUnhealthy(t *testing.T) {
 }
 
 func TestStateTracker_RecordResult_UnhealthyToHealthy(t *testing.T) {
-	st := NewStateTracker(1, 2) // fall=1 (quick fail), rise=2
+	st := NewStateTracker(1, 2)
 
 	target := Target{ID: "a"}
 	st.SyncTargets([]Target{target})
 
-	// Make unhealthy
 	st.RecordResult(Result{Target: target, Healthy: false})
 
 	if st.GetState("a") != StateUnhealthy {
 		t.Fatal("Target should be unhealthy")
 	}
 
-	// One success - should still be unhealthy
 	st.RecordResult(Result{Target: target, Healthy: true})
 
 	if st.GetState("a") != StateUnhealthy {
 		t.Error("Target should still be unhealthy after 1 success (rise=2)")
 	}
 
-	// Second success should mark healthy
 	changed := st.RecordResult(Result{Target: target, Healthy: true})
 
 	if !changed {
@@ -174,14 +164,11 @@ func TestStateTracker_RecordResult_ResetsCounters(t *testing.T) {
 	target := Target{ID: "a"}
 	st.SyncTargets([]Target{target})
 
-	// 2 failures
 	st.RecordResult(Result{Target: target, Healthy: false})
 	st.RecordResult(Result{Target: target, Healthy: false})
 
-	// 1 success resets failure counter
 	st.RecordResult(Result{Target: target, Healthy: true})
 
-	// 2 more failures - still healthy because counter was reset
 	st.RecordResult(Result{Target: target, Healthy: false})
 	st.RecordResult(Result{Target: target, Healthy: false})
 
@@ -189,7 +176,6 @@ func TestStateTracker_RecordResult_ResetsCounters(t *testing.T) {
 		t.Error("Target should be healthy - failure counter should have been reset")
 	}
 
-	// Third failure now marks unhealthy
 	st.RecordResult(Result{Target: target, Healthy: false})
 
 	if st.GetState("a") != StateUnhealthy {
@@ -200,7 +186,6 @@ func TestStateTracker_RecordResult_ResetsCounters(t *testing.T) {
 func TestStateTracker_RecordResult_UnknownTarget(t *testing.T) {
 	st := NewStateTracker(3, 2)
 
-	// Record result for unknown target
 	changed := st.RecordResult(Result{Target: Target{ID: "unknown"}, Healthy: true})
 
 	if changed {
@@ -217,7 +202,6 @@ func TestStateTracker_GetUnhealthyTargets(t *testing.T) {
 		{ID: "c"},
 	})
 
-	// Make 'a' and 'c' unhealthy
 	st.RecordResult(Result{Target: Target{ID: "a"}, Healthy: false})
 	st.RecordResult(Result{Target: Target{ID: "c"}, Healthy: false})
 
@@ -238,7 +222,6 @@ func TestStateTracker_GetStats(t *testing.T) {
 		{ID: "d"},
 	})
 
-	// Make 2 unhealthy
 	st.RecordResult(Result{Target: Target{ID: "a"}, Healthy: false})
 	st.RecordResult(Result{Target: Target{ID: "c"}, Healthy: false})
 

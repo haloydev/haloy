@@ -12,7 +12,6 @@ func DisplayLogEntry(logEntry logging.LogEntry, prefix string) {
 	isSuccess := logEntry.IsDeploymentSuccess
 	domains := logEntry.Domains
 
-	// Handle HTTP request logs specially
 	if logEntry.Message == "request" {
 		method, _ := logEntry.Fields["method"].(string)
 		host, _ := logEntry.Fields["host"].(string)
@@ -25,14 +24,12 @@ func DisplayLogEntry(logEntry logging.LogEntry, prefix string) {
 		}
 	}
 
-	// Include error details from Fields if available
 	if errorMsg, exists := logEntry.Fields["error"]; exists {
 		if errorStr, ok := errorMsg.(string); ok && errorStr != "" {
 			message = fmt.Sprintf("%s: %s", message, errorStr)
 		}
 	}
 
-	// Include container logs from Fields if available (e.g. from failed deployments)
 	if logs, exists := logEntry.Fields["logs"]; exists {
 		if logsStr, ok := logs.(string); ok && logsStr != "" {
 			message = fmt.Sprintf("%s%s", message, logsStr)

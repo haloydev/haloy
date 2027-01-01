@@ -24,7 +24,6 @@ import (
 
 var ErrNotFound = errors.New("resource not found")
 
-// APIClient handles communication with the haloy API
 type APIClient struct {
 	client   *http.Client
 	baseURL  string
@@ -96,10 +95,8 @@ func (c *APIClient) setAuthHeader(req *http.Request) {
 	}
 }
 
-// doRetryRateLimited sends the request built by newRequest, and sends it again
-// after a wait if the server answers 429. That is safe for any method: the
-// server's rate limiter rejects a request before its handler runs. newRequest is
-// called for every attempt, so that each one gets a fresh body.
+// doRetryRateLimited rebuilds the request body on each retry. A 429 is safe to retry
+// even for writes because the limiter runs before the handler.
 func (c *APIClient) doRetryRateLimited(ctx context.Context, newRequest func() (*http.Request, error)) (*http.Response, error) {
 	backoff := c.rateLimitBackoff
 	for attempt := 0; ; attempt++ {
@@ -205,7 +202,6 @@ func (c *APIClient) Post(ctx context.Context, path string, request, response any
 	var jsonData []byte
 	var err error
 
-	// Handle nil request for endpoints that don't need request body
 	if request != nil {
 		jsonData, err = json.Marshal(request)
 		if err != nil {
@@ -220,7 +216,6 @@ func (c *APIClient) Post(ctx context.Context, path string, request, response any
 			return nil, fmt.Errorf("failed to create request: %w", err)
 		}
 
-		// Only set Content-Type if we have a request body
 		if request != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -264,8 +259,8 @@ func (c *APIClient) GetJSON[Resp any](ctx context.Context, path string) (Resp, e
 	return resp, err
 }
 
-// PostJSON sends a JSON POST request and decodes the JSON response into a new Resp value.
-// Resp is listed first so callers only specify the response type while Req is inferred.
+// PostJSON posts a JSON request and decodes the response. Callers can specify Resp and
+// let Go infer Req.
 func (c *APIClient) PostJSON[Resp, Req any](ctx context.Context, path string, request Req) (Resp, error) {
 	var resp Resp
 	err := c.Post(ctx, path, request, &resp)
@@ -343,15 +338,15 @@ func (c *APIClient) PostFile(ctx context.Context, path, fieldName, filePath stri
 	return nil
 }
 
-// Generic streaming method that handles any SSE endpoint
+// Stream delivers SSE data until the handler returns true or the stream ends.
 func (c *APIClient) Stream(ctx context.Context, path string, handler func(data string) bool) error {
-	// Create transport that forces HTTP/1.1 to avoid HTTP/2 stream cancellation
+	// HTTP/1.1 avoids HTTP/2 stream cancellation.
 	streamingTransport := &http.Transport{
 		DialContext:       newDialer(c.baseURL).DialContext,
-		ForceAttemptHTTP2: false, // Force HTTP/1.1
+		ForceAttemptHTTP2: false,
 		TLSNextProto:      make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
-		IdleConnTimeout:   0,     // No idle timeout
-		DisableKeepAlives: false, // Keep connections alive
+		IdleConnTimeout:   0,
+		DisableKeepAlives: false,
 	}
 	streamingClient := &http.Client{Timeout: 0, Transport: streamingTransport, CheckRedirect: refuseRedirect}
 
@@ -397,18 +392,13 @@ func (c *APIClient) Stream(ctx context.Context, path string, handler func(data s
 
 		line := scanner.Text()
 
-		// Skip empty lines and SSE comment lines
 		if line == "" || strings.HasPrefix(line, ":") {
 			continue
 		}
 
-		// Parse SSE data lines
 		if data, ok := strings.CutPrefix(line, "data: "); ok {
-
-			// Call the handler function to process the data
 			shouldStop := handler(data)
 
-			// If handler returns true, stop streaming
 			if shouldStop {
 				return nil
 			}
@@ -422,8 +412,7 @@ func (c *APIClient) Stream(ctx context.Context, path string, handler func(data s
 	return nil
 }
 
-// NewRequest creates an authenticated request with the base URL and auth header set.
-// Callers can customize the request (add headers, etc.) before calling Do.
+// NewRequest builds an authenticated request relative to the API base URL.
 func (c *APIClient) NewRequest(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
 	url := fmt.Sprintf("%s/v1/%s", c.baseURL, path)
 	req, err := http.NewRequestWithContext(ctx, method, url, body)
@@ -434,8 +423,7 @@ func (c *APIClient) NewRequest(ctx context.Context, method, path string, body io
 	return req, nil
 }
 
-// Do executes a request using the client's http.Client.
-// Use with NewRequest for custom requests that don't fit Get/Post patterns.
+// Do sends a request through the API client's HTTP transport.
 func (c *APIClient) Do(req *http.Request) (*http.Response, error) {
 	return c.client.Do(req)
 }

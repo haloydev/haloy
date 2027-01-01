@@ -37,7 +37,6 @@ func (rl *RateLimiter) getVisitor(ip string) *rate.Limiter {
 	v, exists := rl.visitors[ip]
 	rl.mu.RUnlock()
 	if exists {
-		// Thread-safe update
 		v.lastSeen.Store(time.Now().UnixNano())
 		return v.limiter
 	}
@@ -60,7 +59,6 @@ func (rl *RateLimiter) cleanup() {
 	for range ticker.C {
 		rl.mu.Lock()
 		for ip, v := range rl.visitors {
-			// Thread-safe read
 			lastSeen := time.Unix(0, v.lastSeen.Load())
 			if time.Since(lastSeen) > 3*time.Minute {
 				delete(rl.visitors, ip)
@@ -78,10 +76,8 @@ func getClientIP(remoteAddr string) string {
 	return remoteAddr
 }
 
-// clientIP returns the IP to rate limit on. API requests arrive via the haloy
-// proxy on loopback with the real client in X-Forwarded-For; the last entry
-// is the one appended by the proxy, so it cannot be spoofed by the client.
-// Non-loopback connections are keyed on their remote address directly.
+// clientIP trusts only the final X-Forwarded-For entry appended by the loopback proxy.
+// Direct clients are identified by their remote address.
 func clientIP(r *http.Request) string {
 	ip := getClientIP(r.RemoteAddr)
 	parsed := net.ParseIP(ip)

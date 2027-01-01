@@ -5,21 +5,18 @@ import (
 	"strings"
 )
 
-// RouteBuilder helps build proxy routes from deployment information.
 type RouteBuilder struct {
 	routes     map[string]*Route
 	apiDomain  string
 	apiBackend Backend
 }
 
-// NewRouteBuilder creates a new route builder.
 func NewRouteBuilder() *RouteBuilder {
 	return &RouteBuilder{
 		routes: make(map[string]*Route),
 	}
 }
 
-// SetAPIDomain sets the API domain for the configuration.
 func (rb *RouteBuilder) SetAPIDomain(domain string) {
 	rb.apiDomain = strings.ToLower(domain)
 }
@@ -30,7 +27,6 @@ func (rb *RouteBuilder) SetAPIBackend(ip, port string) {
 	rb.apiBackend = Backend{IP: ip, Port: port}
 }
 
-// AddRoute adds a route for an application.
 func (rb *RouteBuilder) AddRoute(canonical string, aliases []string, backends []Backend) {
 	canonical = strings.ToLower(canonical)
 

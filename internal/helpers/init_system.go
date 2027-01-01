@@ -5,7 +5,6 @@ import (
 	"os/exec"
 )
 
-// InitSystem represents the detected init system type
 type InitSystem string
 
 const (
@@ -17,17 +16,14 @@ const (
 
 // DetectInitSystem returns the init system used on the current machine
 func DetectInitSystem() InitSystem {
-	// Check for systemd: directory must exist AND systemctl must be available
 	if _, err := os.Stat("/run/systemd/system"); err == nil {
 		if _, err := exec.LookPath("systemctl"); err == nil {
 			return InitSystemd
 		}
 	}
-	// Check for OpenRC
 	if _, err := os.Stat("/sbin/openrc-run"); err == nil {
 		return InitOpenRC
 	}
-	// Fallback to sysvinit if init.d exists
 	if _, err := os.Stat("/etc/init.d"); err == nil {
 		return InitSysVInit
 	}

@@ -172,12 +172,10 @@ func TestDiffIDsByDigest(t *testing.T) {
 		t.Errorf("diffIDsByDigest()[%s] = %q, want %q", blobDigest, got, diffID)
 	}
 
-	// Count mismatch between diff_ids and layers must be ignored.
 	if diffIDs := diffIDsByDigest(config, append(layerPaths, "blobs/sha256/other")); diffIDs != nil {
 		t.Errorf("diffIDsByDigest() with count mismatch = %v, want nil", diffIDs)
 	}
 
-	// Unparseable config must be ignored.
 	if diffIDs := diffIDsByDigest([]byte("not json"), layerPaths); diffIDs != nil {
 		t.Errorf("diffIDsByDigest() with bad config = %v, want nil", diffIDs)
 	}
@@ -370,7 +368,7 @@ func TestRemoveLeftoverTempFiles(t *testing.T) {
 	}
 
 	layerDir := filepath.Join(constants.LayersDir, strings.TrimPrefix(digest, "sha256:"))
-	files := map[string]bool{ // path to whether it should be removed
+	files := map[string]bool{
 		filepath.Join(layerDir, "layer-ABC.tar.tmp"):                     true,
 		filepath.Join(constants.TempDir, "haloy-image-1.tar"):            true,
 		filepath.Join(constants.TempDir, "haloy-assembled-1.tar"):        true,

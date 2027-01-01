@@ -28,7 +28,7 @@ var (
 	}
 )
 
-// ProgressBar displays an aggregate progress bar that can be updated from multiple goroutines
+// ProgressBar aggregates progress across concurrent workers.
 type ProgressBar struct {
 	total       int64
 	current     atomic.Int64
@@ -40,7 +40,6 @@ type ProgressBar struct {
 	termWidth   int
 }
 
-// ProgressBarConfig configures the progress bar display
 type ProgressBarConfig struct {
 	Description string
 	TotalBytes  int64
@@ -49,7 +48,6 @@ type ProgressBarConfig struct {
 	TermWidth   int  // optional terminal width override; 0 auto-detects
 }
 
-// NewProgressBar creates a new aggregate progress bar
 func NewProgressBar(cfg ProgressBarConfig) *ProgressBar {
 	pb := &ProgressBar{
 		total:       cfg.TotalBytes,
@@ -62,19 +60,19 @@ func NewProgressBar(cfg ProgressBarConfig) *ProgressBar {
 	return pb
 }
 
-// Add adds bytes to the progress (thread-safe)
+// Add records progress in bytes.
 func (p *ProgressBar) Add(n int64) {
 	p.current.Add(n)
 	p.render()
 }
 
-// CompleteItem marks one item as complete (thread-safe)
+// CompleteItem marks one item complete.
 func (p *ProgressBar) CompleteItem() {
 	p.completed.Add(1)
 	p.render()
 }
 
-// Finish completes the progress bar and moves to next line
+// Finish ends the progress display with a newline.
 func (p *ProgressBar) Finish() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -145,7 +143,6 @@ func (p *ProgressBar) formatLineWithBar(prefix, bar, status string) string {
 }
 
 func (p *ProgressBar) bar(current int64, barWidth int) string {
-	// Calculate percentage
 	var percent float64
 	if p.total > 0 {
 		percent = float64(current) / float64(p.total) * 100
@@ -170,7 +167,6 @@ func (p *ProgressBar) status(current int64, completed int32) string {
 	return fmt.Sprintf("%d/%d", completed, p.totalItems)
 }
 
-// formatBytes formats bytes into human-readable format
 func formatBytes(b int64) string {
 	const unit = 1024
 	if b < unit {

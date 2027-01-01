@@ -20,7 +20,7 @@ func NewClient(ctx context.Context) (*client.Client, error) {
 
 	_, err = cli.Ping(pingCtx, client.PingOptions{NegotiateAPIVersion: true})
 	if err != nil {
-		_ = cli.Close() // Best effort close, ignore error
+		_ = cli.Close()
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("failed to connect to Docker daemon (timeout during ping): %w", err)
 		}

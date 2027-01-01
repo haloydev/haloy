@@ -122,8 +122,7 @@ func TestStalledHTTP2RequestBodyTimesOut(t *testing.T) {
 	}
 }
 
-// The timeout is about idleness: neither a slow but steady upload nor a slow
-// response may be cut off, and the connection must stay reusable.
+// The idle timeout allows slow progress and connection reuse after the response.
 func TestBodyTimeoutAllowsSlowTraffic(t *testing.T) {
 	srv := startBodyTimeoutProxy(t, func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)

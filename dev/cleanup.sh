@@ -50,7 +50,6 @@ echo "  - haloy network"
 echo ""
 
 
-# Helper function to remove a file/directory with feedback
 remove_path() {
     path="$1"
     if [ -e "$path" ] || [ -L "$path" ]; then
@@ -63,7 +62,6 @@ remove_path() {
 if [ "$IS_ROOT" = true ]; then
     echo "Cleaning up system-wide installation..."
 
-    # Stop and disable systemd service
     if command -v systemctl >/dev/null 2>&1; then
         if systemctl is-active --quiet haloyd 2>/dev/null; then
             systemctl stop haloyd
@@ -80,17 +78,13 @@ if [ "$IS_ROOT" = true ]; then
         fi
     fi
 
-    # Remove system binaries
     remove_path "/usr/local/bin/haloy"
     remove_path "/usr/local/bin/haloyd"
 
-    # Remove system configuration
     remove_path "/etc/haloy"
 
-    # Remove system data
     remove_path "/var/lib/haloy"
 
-    # Remove system shell completions
     remove_path "/etc/bash_completion.d/haloy"
     remove_path "/usr/local/etc/bash_completion.d/haloy"
 
@@ -100,17 +94,13 @@ fi
 # User-local cleanup (always runs)
 echo "Cleaning up user-local installation..."
 
-# Remove user binaries
 remove_path "$HOME/.local/bin/haloy"
 remove_path "$HOME/.local/bin/haloyd"
 
-# Remove user configuration
 remove_path "$HOME/.config/haloy"
 
-# Remove user data
 remove_path "$HOME/.local/share/haloy"
 
-# Remove user shell completions
 remove_path "$HOME/.local/share/zsh/site-functions/_haloy"
 remove_path "$HOME/.config/fish/completions/haloy.fish"
 

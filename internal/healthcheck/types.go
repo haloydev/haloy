@@ -8,10 +8,9 @@ type Target struct {
 	AppName         string
 	IP              string
 	Port            string
-	HealthCheckPath string // e.g., "/health"
+	HealthCheckPath string
 }
 
-// Result represents the outcome of a single health check.
 type Result struct {
 	Target  Target
 	Healthy bool
@@ -19,16 +18,14 @@ type Result struct {
 	Latency time.Duration
 }
 
-// Config holds the health monitor configuration.
 type Config struct {
-	Enabled  bool          // Whether health monitoring is enabled
-	Interval time.Duration // Check interval (e.g., 15s)
+	Enabled  bool
+	Interval time.Duration
 	Fall     int           // Mark unhealthy after N consecutive failures
 	Rise     int           // Mark healthy after N consecutive successes
 	Timeout  time.Duration // Per-check timeout
 }
 
-// DefaultConfig returns the default health monitor configuration.
 func DefaultConfig() Config {
 	return Config{
 		Enabled:  true,
@@ -39,20 +36,17 @@ func DefaultConfig() Config {
 	}
 }
 
-// TargetState represents the current health state of a target.
 type TargetState int
 
 const (
-	StateHealthy   TargetState = iota // Target is healthy and receiving traffic
-	StateUnhealthy                    // Target is unhealthy and not receiving traffic
+	StateHealthy TargetState = iota
+	StateUnhealthy
 )
 
-// TargetProvider is an interface for getting health check targets.
 type TargetProvider interface {
 	GetHealthCheckTargets() []Target
 }
 
-// ConfigUpdater is an interface for updating proxy config when health state changes.
 type ConfigUpdater interface {
 	OnHealthChange(unhealthyTargets []Target)
 }

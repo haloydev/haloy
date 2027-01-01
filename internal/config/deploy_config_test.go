@@ -876,7 +876,6 @@ func TestPortDecodeHook_NonPortType(t *testing.T) {
 	decodeHook := PortDecodeHook()
 	stringType := reflect.TypeFor[string]()
 
-	// Test that the hook returns data unchanged when target is not Port type
 	data := "8080"
 	result, err := decodeHook(reflect.TypeFor[string](), stringType, data)
 	if err != nil {

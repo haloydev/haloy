@@ -10,7 +10,6 @@
 
 set -e
 
-# --- Colors and output helpers ---
 setup_colors() {
     if [ -t 1 ] && command -v tput >/dev/null 2>&1; then
         GREEN=$(tput setaf 2)
@@ -36,7 +35,6 @@ error() {
     printf "  ${RED}✗${RESET} %s\n" "$1" >&2
 }
 
-# --- Init system detection ---
 detect_init_system() {
     if [ -d /run/systemd/system ]; then
         echo "systemd"
@@ -49,7 +47,6 @@ detect_init_system() {
     fi
 }
 
-# --- Main ---
 main() {
     setup_colors
 
@@ -59,14 +56,12 @@ main() {
     echo "=============================================="
     echo ""
 
-    # Check root
     if [ "$(id -u)" -ne 0 ]; then
         error "This script must be run as root"
         echo "  Run with: sudo $0"
         exit 1
     fi
 
-    # --- Detect installation ---
     echo "Detecting installation..."
     echo ""
 
@@ -102,7 +97,6 @@ main() {
             ;;
     esac
 
-    # Check if anything is installed
     if [ -z "$HALOYD_BIN" ] && [ -z "$PROXY_BIN" ] && [ -z "$CONFIG_DIR" ] && [ -z "$DATA_DIR" ] && [ "$SERVICE_EXISTS" = "false" ] && [ "$PROXY_SERVICE_EXISTS" = "false" ]; then
         echo "  No Haloy installation detected."
         exit 0
@@ -121,7 +115,6 @@ main() {
     warn "Deployed containers will NOT be removed."
     echo ""
 
-    # --- Stop and remove services ---
     if [ "$SERVICE_EXISTS" = "true" ] || [ "$PROXY_SERVICE_EXISTS" = "true" ]; then
         echo "Stopping services..."
         case "$INIT_SYSTEM" in
@@ -160,7 +153,6 @@ main() {
         esac
     fi
 
-    # --- Remove binaries ---
     if [ -n "$HALOYD_BIN" ] || [ -n "$PROXY_BIN" ]; then
         echo "Removing binaries..."
         [ -n "$HALOYD_BIN" ] && rm -f "$HALOYD_BIN"
@@ -168,28 +160,24 @@ main() {
         success "Binaries removed"
     fi
 
-    # --- Remove config ---
     if [ -n "$CONFIG_DIR" ]; then
         echo "Removing configuration..."
         rm -rf "$CONFIG_DIR"
         success "Configuration removed"
     fi
 
-    # --- Remove data ---
     if [ -n "$DATA_DIR" ]; then
         echo "Removing data..."
         rm -rf "$DATA_DIR"
         success "Data removed"
     fi
 
-    # --- Remove user ---
     if id "haloy" >/dev/null 2>&1; then
         echo "Removing user..."
         userdel haloy 2>/dev/null || deluser haloy 2>/dev/null || true
         success "User 'haloy' removed"
     fi
 
-    # --- Done ---
     echo ""
     echo "=============================================="
     echo "  ${GREEN}✓${RESET} ${BOLD}Haloy uninstalled${RESET}"

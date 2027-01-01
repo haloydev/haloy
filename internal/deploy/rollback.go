@@ -14,7 +14,6 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// RollbackApp is basically a wrapper around DeployApp that allows rolling back to a previous deployment.
 func RollbackApp(ctx context.Context, cli *client.Client, db *storage.DB, targetConfig config.TargetConfig, targetDeploymentID, newDeploymentID string, logger *slog.Logger) error {
 	appName := targetConfig.Name
 
@@ -36,7 +35,6 @@ func RollbackApp(ctx context.Context, cli *client.Client, db *storage.DB, target
 				return fmt.Errorf("failed to deploy app %s: %w", appName, err)
 			}
 
-			// found the target and deployment successfull
 			return nil
 		}
 	}
@@ -58,24 +56,20 @@ func GetRollbackTargets(ctx context.Context, cli *client.Client, db *storage.DB,
 	runningDeploymentID, _ := getRunningDeploymentID(ctx, cli, appName)
 
 	for _, deployment := range deployments {
-		// Parse deployed image config
 		deployedImage, err := deployment.GetDeployedImage()
 		if err != nil {
-			continue // Skip malformed image configs
+			continue
 		}
 
-		// Skip deployments with "none" strategy
 		if deployedImage.History != nil && deployedImage.History.Strategy == config.HistoryStrategyNone {
 			continue
 		}
 
-		// Get image reference
 		imageRef, err := deployment.GetImageRef()
 		if err != nil {
 			continue
 		}
 
-		// Check if image is available based on strategy
 		strategy := config.HistoryStrategyLocal
 		if deployedImage.History != nil {
 			strategy = deployedImage.History.Strategy
@@ -86,13 +80,11 @@ func GetRollbackTargets(ctx context.Context, cli *client.Client, db *storage.DB,
 			continue
 		}
 
-		// Parse original config and replace the image with the deployed one
 		var rawDeployConfig config.DeployConfig
 		if err := json.Unmarshal(deployment.RawDeployConfig, &rawDeployConfig); err != nil {
 			continue
 		}
 
-		// Replace the image in the config with the deployed image
 		rawDeployConfig.Image = &deployedImage
 
 		if deployment.ID == runningDeploymentID {

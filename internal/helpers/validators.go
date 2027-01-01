@@ -11,7 +11,6 @@ func IsValidDomain(domain string) error {
 		return fmt.Errorf("domain length must be between 1 and 253 characters")
 	}
 
-	// Check for invalid characters at start/end
 	if strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
 		return fmt.Errorf("domain cannot start or end with a dot")
 	}
@@ -20,12 +19,10 @@ func IsValidDomain(domain string) error {
 		return fmt.Errorf("domain cannot start or end with a hyphen")
 	}
 
-	// Allow localhost as a special case for local development
 	if domain == "localhost" {
 		return nil
 	}
 
-	// Split into labels and validate each
 	labels := strings.Split(domain, ".")
 	if len(labels) < 2 {
 		return fmt.Errorf("domain must have at least two labels (e.g., example.com)")
@@ -33,12 +30,10 @@ func IsValidDomain(domain string) error {
 
 	for i, label := range labels {
 		if i == len(labels)-1 {
-			// Special validation for TLD (last label)
 			if err := validateTLD(label); err != nil {
 				return fmt.Errorf("invalid TLD '%s': %w", label, err)
 			}
 		} else {
-			// Regular label validation for non-TLD labels
 			if err := validateDomainLabel(label); err != nil {
 				return fmt.Errorf("invalid label '%s': %w", label, err)
 			}
@@ -57,7 +52,6 @@ func validateDomainLabel(label string) error {
 		return fmt.Errorf("label cannot start or end with hyphen")
 	}
 
-	// Check for valid characters (alphanumeric and hyphens)
 	for _, r := range label {
 		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
 			(r >= '0' && r <= '9') || r == '-') {
@@ -69,18 +63,14 @@ func validateDomainLabel(label string) error {
 }
 
 func validateTLD(tld string) error {
-	// TLD must be at least 2 characters long (ICANN policy)
 	if len(tld) < 2 || len(tld) > 63 {
 		return fmt.Errorf("TLD length must be between 2 and 63 characters")
 	}
 
-	// TLD cannot start or end with hyphen
 	if strings.HasPrefix(tld, "-") || strings.HasSuffix(tld, "-") {
 		return fmt.Errorf("TLD cannot start or end with hyphen")
 	}
 
-	// TLD should only contain letters (no numbers or hyphens in practice)
-	// However, some newer TLDs do contain numbers, so we'll allow alphanumeric
 	for _, r := range tld {
 		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
 			(r >= '0' && r <= '9')) {

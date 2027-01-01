@@ -8,18 +8,13 @@ import (
 	"github.com/haloydev/haloy/internal/config"
 )
 
-// resolvedBuildPaths holds the absolute build context and dockerfile paths
-// resolved from a build config.
 type resolvedBuildPaths struct {
 	ContextDir string
 	Dockerfile string
 }
 
-// resolveBuildPaths resolves the build context and dockerfile to absolute
-// paths and verifies both exist. Matching Docker Compose semantics, the
-// context is resolved relative to the config file's directory and the
-// dockerfile is resolved relative to the context. Absolute paths are used
-// as-is.
+// resolveBuildPaths checks both paths and returns absolute names. Relative contexts
+// start at the config directory, and relative Dockerfiles start at the build context.
 func resolveBuildPaths(configPath string, buildConfig *config.BuildConfig) (resolvedBuildPaths, error) {
 	if buildConfig == nil {
 		buildConfig = &config.BuildConfig{}

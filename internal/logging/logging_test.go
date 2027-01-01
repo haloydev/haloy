@@ -18,10 +18,8 @@ func TestNewLoggerMultiHandlerFanOutAndLevelFiltering(t *testing.T) {
 	var buf bytes.Buffer
 	logger := newLoggerWithWriter(&buf, slog.LevelInfo, broker)
 
-	// Debug record should be filtered out by both handlers.
 	logger.Debug("ignored debug")
 
-	// Info record should reach both the text writer and the broker.
 	logger.With(AttrDeploymentID, "dep-123", AttrAppName, "web").
 		WithGroup("deploy").
 		Info("deploying container", AttrError, errors.New("boom"), "step", "pull")

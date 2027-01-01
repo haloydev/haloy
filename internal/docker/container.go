@@ -91,7 +91,7 @@ func RunContainer(ctx context.Context, cli *client.Client, deploymentID, imageRe
 		}
 
 		if _, err := cli.ContainerStart(ctx, createResponse.ID, client.ContainerStartOptions{}); err != nil {
-			// Remove the container so it is not left in the created state.
+			// A failed start can leave a container in the created state.
 			if _, removeErr := cli.ContainerRemove(ctx, createResponse.ID, client.ContainerRemoveOptions{Force: true}); removeErr != nil {
 				return result, fmt.Errorf("failed to start container: %w (and failed to remove it: %v)", err, removeErr)
 			}
@@ -269,7 +269,6 @@ type RemoveContainersResult struct {
 	DeploymentID string
 }
 
-// HealthCheckResult contains the result of a container health check.
 type HealthCheckResult struct {
 	IP  string // Container IP address on the haloy network (only set on success)
 	Err error  // nil if healthy
@@ -331,27 +330,20 @@ func InspectContainer(ctx context.Context, cli *client.Client, id string) (conta
 	return result.Container, err
 }
 
-// HealthCheckContainer performs health checks on a container and returns its IP address on success.
-// It accepts a pre-fetched container.InspectResponse but will re-inspect if needed.
-// The function checks:
-// 1. Container is running (and stable, not in restart loop)
-// 2. Docker health status (if configured)
-// 3. HTTP health check endpoint (if no Docker healthcheck)
-// 4. Container has a valid IP on the haloy network
+// HealthCheckContainer returns the container's Haloy network IP on success. It uses
+// Docker's health status when available and falls back to HTTP.
 func HealthCheckContainer(ctx context.Context, cli *client.Client, logger *slog.Logger, containerID string, containerInfo container.InspectResponse) HealthCheckResult {
-	// Re-inspect container to get fresh state (the passed containerInfo may be stale)
+	// The container state can change between discovery and the health check.
 	freshInfo, err := InspectContainer(ctx, cli, containerID)
 	if err != nil {
 		return HealthCheckResult{Err: fmt.Errorf("failed to inspect container: %w", err)}
 	}
 	containerInfo = freshInfo
 
-	// Check if container is running
 	if containerInfo.State == nil {
 		return HealthCheckResult{Err: fmt.Errorf("container state is nil")}
 	}
 
-	// Check for restarting state - this indicates the container is crash-looping
 	if containerInfo.State.Restarting {
 		exitCode := containerInfo.State.ExitCode
 		return HealthCheckResult{Err: fmt.Errorf("container is restarting (exit code: %d) - check container logs for details", exitCode)}
@@ -362,13 +354,11 @@ func HealthCheckContainer(ctx context.Context, cli *client.Client, logger *slog.
 		return HealthCheckResult{Err: fmt.Errorf("container is not running (status: %s, exit code: %d)", containerInfo.State.Status, exitCode)}
 	}
 
-	// Get the container's IP address early - we need it for health checks and as the result
 	targetIP, err := ContainerNetworkIP(containerInfo, constants.DockerNetwork)
 	if err != nil {
 		return HealthCheckResult{Err: fmt.Errorf("failed to get container IP address: %w", err)}
 	}
 
-	// Check Docker's built-in health status if available
 	if containerInfo.State.Health != nil {
 		if containerInfo.State.Health.Status == "healthy" {
 			logger.Debug("Container is healthy according to Docker healthcheck", "container_id", helpers.SafeIDPrefix(containerID))
@@ -422,7 +412,6 @@ func HealthCheckContainer(ctx context.Context, cli *client.Client, logger *slog.
 		}
 	}
 
-	// No Docker healthcheck configured, perform manual HTTP health check
 	labels, err := config.ParseContainerLabels(containerInfo.Config.Labels)
 	if err != nil {
 		return HealthCheckResult{Err: fmt.Errorf("failed to parse container labels: %w", err)}
@@ -436,7 +425,6 @@ func HealthCheckContainer(ctx context.Context, cli *client.Client, logger *slog.
 		return HealthCheckResult{Err: fmt.Errorf("container has no health check path set")}
 	}
 
-	// Use the unified healthcheck package for HTTP health checks
 	target := healthcheck.Target{
 		ID:              containerID,
 		AppName:         labels.AppName,
@@ -465,9 +453,8 @@ func HealthCheckContainer(ctx context.Context, cli *client.Client, logger *slog.
 	return HealthCheckResult{Err: result.Err}
 }
 
-// waitMinReadySeconds waits for the configured stabilization period after a container
-// passes health checks to verify it doesn't crash shortly after startup.
-// If MinReadySeconds is 0 (the default), this is a no-op.
+// waitMinReadySeconds checks for crashes during the optional stabilization period
+// after a successful health check.
 func waitMinReadySeconds(ctx context.Context, cli *client.Client, logger *slog.Logger, containerID string, containerInfo container.InspectResponse) error {
 	labels, err := config.ParseContainerLabels(containerInfo.Config.Labels)
 	if err != nil {
@@ -528,24 +515,13 @@ func waitMinReadySeconds(ctx context.Context, cli *client.Client, logger *slog.L
 	return nil
 }
 
-// GetAppContainers returns a slice of container summaries filtered by labels.
-//
-// Parameters:
-//   - ctx: the context for the Docker API requests.
-//   - cli: the Docker client used to interact with the Docker daemon.
-//   - listAll: if true, the function returns all containers including stopped ones;
-//     if false, only running containers are returned.
-//   - appName: if not empty, only containers associated with the given app name are returned.
-//
-// Returns:
-//   - A slice of container summaries.
-//   - An error if something went wrong during the container listing.
+// GetAppContainers lists running Haloy containers, including stopped ones if listAll
+// is true. An empty appName matches all apps.
 func GetAppContainers(ctx context.Context, cli *client.Client, listAll bool, appName string) ([]container.Summary, error) {
 	filterArgs := make(client.Filters)
 	if appName != "" {
 		filterArgs.Add("label", fmt.Sprintf("%s=%s", config.LabelAppName, appName))
 	} else {
-		// Filter by presence of LabelAppName to identify Haloy-managed containers
 		filterArgs.Add("label", config.LabelAppName)
 	}
 	containerList, err := cli.ContainerList(ctx, client.ContainerListOptions{
@@ -596,7 +572,6 @@ func ContainerNetworkIP(containerInfo container.InspectResponse, networkName str
 	return endpoint.IPAddress.String(), nil
 }
 
-// checkImagePlatformCompatibility verifies the image platform matches the host
 func checkImagePlatformCompatibility(ctx context.Context, cli *client.Client, imageRef string) error {
 	imageInspect, err := cli.ImageInspect(ctx, imageRef)
 	if err != nil {
@@ -652,13 +627,11 @@ func ExecInContainer(ctx context.Context, cli *client.Client, containerID string
 		return "", "", 1, fmt.Errorf("failed to attach to exec: %w", err)
 	}
 	defer resp.Close()
-	// Read stdout and stderr using stdcopy to demultiplex the streams
 	var stdoutBuf, stderrBuf bytes.Buffer
 	_, err = stdcopy.StdCopy(&stdoutBuf, &stderrBuf, resp.Reader)
 	if err != nil {
 		return "", "", 1, fmt.Errorf("failed to read exec output: %w", err)
 	}
-	// Get the exit code
 	inspectResp, err := cli.ExecInspect(ctx, execID.ID, client.ExecInspectOptions{})
 	if err != nil {
 		return stdoutBuf.String(), stderrBuf.String(), 1, fmt.Errorf("failed to inspect exec: %w", err)
@@ -749,13 +722,10 @@ func GetContainerLogs(ctx context.Context, cli *client.Client, containerID strin
 	}
 	defer reader.Close()
 
-	// Docker multiplexes stdout and stderr in the log stream
-	// Use stdcopy to demultiplex them into a single buffer
 	var outputBuf bytes.Buffer
 	_, err = stdcopy.StdCopy(&outputBuf, &outputBuf, reader)
 	if err != nil {
-		// If stdcopy fails, the container might be using TTY mode
-		// In that case, read directly from the reader
+		// TTY containers can emit raw logs without Docker's stream headers.
 		reader, err = cli.ContainerLogs(ctx, containerID, options)
 		if err != nil {
 			return "", fmt.Errorf("failed to get container logs (retry): %w", err)
@@ -770,15 +740,12 @@ func GetContainerLogs(ctx context.Context, cli *client.Client, containerID strin
 	return outputBuf.String(), nil
 }
 
-// waitForContainerExited polls until the container is no longer running or
-// timeout. A container that never started (created) or that Docker could not
-// remove (dead) counts as stopped. Returns an error on timeout or when
-// inspection fails.
+// waitForContainerExited treats both created and dead containers as stopped. It
+// returns an error on timeout or inspection failure.
 func waitForContainerExited(ctx context.Context, cli *client.Client, containerID string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	lastStatus := container.ContainerState("unknown")
-	// Check immediately before starting ticker
 	containerInfo, err := InspectContainer(ctx, cli, containerID)
 	if err != nil {
 		if errdefs.IsNotFound(err) {
@@ -821,13 +788,10 @@ func isStoppedStatus(status container.ContainerState) bool {
 	return status == "exited" || status == "created" || status == "dead"
 }
 
-// verifyContainerRemoved polls until the container no longer exists or timeout.
-// Returns nil if container is removed, error if timeout or unexpected error.
 func verifyContainerRemoved(ctx context.Context, cli *client.Client, containerID string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Check immediately before starting ticker
 	_, err := InspectContainer(ctx, cli, containerID)
 	if err != nil {
 		if errdefs.IsNotFound(err) {
@@ -849,10 +813,8 @@ func verifyContainerRemoved(ctx context.Context, cli *client.Client, containerID
 				if errdefs.IsNotFound(err) {
 					return nil
 				}
-				// Transient error, continue polling
 				continue
 			}
-			// Container still exists, keep waiting
 		}
 	}
 }

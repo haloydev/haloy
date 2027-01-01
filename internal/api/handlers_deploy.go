@@ -13,7 +13,6 @@ import (
 	"github.com/haloydev/haloy/internal/logging"
 )
 
-// handleDeploy returns an http.HandlerFunc for deploying an app.
 func (s *APIServer) handleDeploy() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req apitypes.DeployRequest
@@ -66,7 +65,6 @@ func (s *APIServer) handleDeploy() http.HandlerFunc {
 	}
 }
 
-// handleDeploymentLogs handles SSE connections for deployment logs
 func (s *APIServer) handleDeploymentLogs() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		deploymentID := r.PathValue("deploymentID")
@@ -75,8 +73,6 @@ func (s *APIServer) handleDeploymentLogs() http.HandlerFunc {
 			return
 		}
 
-		// Subscribe to logs for this deployment ID
-		// Don't pass request context - use background context with manual cleanup
 		logChan := s.logBroker.SubscribeDeployment(deploymentID)
 
 		streamConfig := sseStreamConfig{
@@ -91,8 +87,8 @@ func (s *APIServer) handleDeploymentLogs() http.HandlerFunc {
 	}
 }
 
-// An older CLI can discard client_auth from both copies of a deployment.
-// Require an explicit policy version even on apparently public domains.
+// Older CLIs can drop client_auth from both copies of a deployment, so even public
+// domains need an explicit policy version.
 func (s *APIServer) admitDomains(w http.ResponseWriter, r *http.Request, target config.TargetConfig, id string, policy apitypes.DomainPolicy) bool {
 	if len(target.Domains) == 0 && len(policy.AllowPublicHosts) == 0 {
 		return true

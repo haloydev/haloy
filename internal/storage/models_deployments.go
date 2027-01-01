@@ -93,8 +93,6 @@ func (db *DB) GetDeploymentHistory(appName string, limit int) ([]Deployment, err
 }
 
 func (db *DB) PruneOldDeployments(appName string, deploymentsToKeep int) error {
-	// Keep the N most recent deployments for this app, delete the rest
-	// Since ID is in YYYYMMDDHHMMSS format, we can sort by ID directly
 	query := `
         DELETE FROM deployments
         WHERE app_name = ?
@@ -146,7 +144,6 @@ func (d *Deployment) GetImageRef() (string, error) {
 	return deployedImage.ImageRef(), nil
 }
 
-// GetDeployedImage parses and returns the deployed image configuration
 func (d *Deployment) GetDeployedImage() (config.Image, error) {
 	var deployedImage config.Image
 	if err := json.Unmarshal(d.DeployedImage, &deployedImage); err != nil {

@@ -56,7 +56,6 @@ func addLayerDiffIDColumn(db *DB) error {
 	return nil
 }
 
-// SaveLayer saves or updates a layer record
 func (db *DB) SaveLayer(layer Layer) error {
 	query := `INSERT OR REPLACE INTO layers (digest, size, diff_id, created_at, last_used_at)
               VALUES (?, ?, ?, ?, ?)`
@@ -75,7 +74,6 @@ func (db *DB) SetLayerDiffIDs(diffIDs map[string]string) error {
 	return nil
 }
 
-// HasLayer checks if a layer exists by digest
 func (db *DB) HasLayer(digest string) (bool, error) {
 	var count int
 	query := `SELECT COUNT(*) FROM layers WHERE digest = ?`
@@ -132,14 +130,12 @@ func (db *DB) LayerLastUsed(digest string) (lastUsed time.Time, found bool, err 
 	return lastUsed, true, nil
 }
 
-// TouchLayer updates the last_used_at timestamp
 func (db *DB) TouchLayer(digest string) error {
 	query := `UPDATE layers SET last_used_at = ? WHERE digest = ?`
 	_, err := db.Exec(query, time.Now(), digest)
 	return err
 }
 
-// TouchLayers updates the last_used_at timestamp for multiple layers
 func (db *DB) TouchLayers(digests []string) error {
 	for _, digest := range digests {
 		if err := db.TouchLayer(digest); err != nil {
@@ -168,7 +164,6 @@ func (db *DB) ListAllLayers() ([]Layer, error) {
 	return layers, nil
 }
 
-// DeleteLayer removes a layer record
 func (db *DB) DeleteLayer(digest string) error {
 	query := `DELETE FROM layers WHERE digest = ?`
 	_, err := db.Exec(query, digest)

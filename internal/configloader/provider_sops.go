@@ -76,8 +76,8 @@ func isOnePasswordCommand(command string) bool {
 	return name == "op" || strings.EqualFold(name, "op.exe")
 }
 
-// SOPS wraps diagnostics across lines prefixed with "|" and echoes entire
-// commands, which can include credentials. Never wrap the original error here.
+// SOPS diagnostics span lines prefixed with "|" and can echo credentials.
+// Returning a fixed hint keeps the original command out of the error.
 func sopsKeyCommandHint(err error) string {
 	normalize := func(s string) string {
 		return strings.Join(strings.FieldsFunc(s, func(r rune) bool {

@@ -245,7 +245,6 @@ func TestForwardHTTP_StreamsHeadersAndBody(t *testing.T) {
 		{"fixed length", "text/plain", "hello", " world", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			// Wait for the client to receive headers, then each chunk in turn.
 			next := make(chan struct{}, 1)
 			defer close(next)
 			_, handler := startForwardTestProxy(t, func(w http.ResponseWriter, r *http.Request) {

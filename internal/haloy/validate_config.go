@@ -93,13 +93,10 @@ func ValidateDeployConfigCmd(configPath *string) *cobra.Command {
 				}
 			}
 
-			// Return all errors
 			if len(collectedErrors) > 0 {
-				// Print all validation errors to provide complete feedback
 				for _, validationErr := range collectedErrors {
 					ui.Error("%v", validationErr)
 				}
-				// Return the first error to trigger non-zero exit code
 				return errors.New("validation failed")
 			}
 

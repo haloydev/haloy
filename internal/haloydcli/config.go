@@ -199,8 +199,6 @@ func configReloadCertsCmd() *cobra.Command {
 This is useful after manually adding certificate files to the cert-storage directory.
 Certificate reloads happen only when explicitly triggered.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// This command would need to communicate with the running haloyd
-			// For now, we'll just print a message suggesting a restart
 			ui.Info("To reload certificates, restart haloyd: %s", helpers.RestartCommand())
 			ui.Info("Certificate reloads occur only when explicitly triggered.")
 			return nil

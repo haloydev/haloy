@@ -45,8 +45,8 @@ func (db *DB) UpdateProtectedHosts(protect map[string]HostOwner, release []strin
 			return fmt.Errorf("protect %s: %w", host, err)
 		}
 	}
-	// A stopped container may retain its old labels after a transfer.
-	// Remember the release so bootstrap cannot reinstate that stale claim.
+	// A stopped container can retain old labels after a transfer. Recording the
+	// release prevents startup from restoring a stale claim.
 	for _, host := range release {
 		if _, err := tx.Exec("UPDATE protected_hosts SET released = 1 WHERE host = ?", host); err != nil {
 			return err

@@ -122,7 +122,6 @@ func TestControlAPI_ConfigPushAndStatus(t *testing.T) {
 		t.Fatalf("ack hash = %q, want %q", ack["config_hash"], snap.Hash())
 	}
 
-	// The route table must actually be applied to the proxy.
 	cfg := proxyServer.GetConfig()
 	if route := cfg.FindRoute("app.example.com"); route == nil {
 		t.Fatal("pushed route not applied to proxy")
@@ -140,7 +139,7 @@ func TestControlAPI_ConfigPushAndStatus(t *testing.T) {
 func TestControlAPI_RejectsNewerSchema(t *testing.T) {
 	_, proxyServer, httpc := newTestControl(t)
 
-	// Apply a good config first; a rejected push must not clobber it.
+	// A rejected push leaves the last valid configuration in place.
 	good := &proxywire.Snapshot{
 		SchemaVersion: proxywire.SchemaVersion,
 		Routes: []proxywire.Route{
@@ -171,7 +170,7 @@ func TestControlAPI_RejectsNewerSchema(t *testing.T) {
 func TestControlAPI_RejectsInvalidConfig(t *testing.T) {
 	_, _, httpc := newTestControl(t)
 
-	// "app.example.com" is both canonical and an alias: RouteBuilder rejects it.
+	// The same host appears as both a canonical domain and an alias.
 	invalid := &proxywire.Snapshot{
 		SchemaVersion: proxywire.SchemaVersion,
 		Routes: []proxywire.Route{

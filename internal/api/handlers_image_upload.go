@@ -13,7 +13,6 @@ import (
 	"github.com/haloydev/haloy/internal/docker"
 )
 
-// handleImageUpload handles uploading Docker image tar files
 func (s *APIServer) handleImageUpload() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := s.ensureDiskSpaceOrPruneLayers(r.Context(), func() error {
@@ -47,7 +46,6 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 			}
 		}
 
-		// Validate file extension
 		filename := part.FileName()
 		if !strings.HasSuffix(filename, ".tar") {
 			http.Error(w, "File must be a .tar archive", http.StatusBadRequest)
@@ -64,10 +62,8 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 		}
 		defer cli.Close()
 
-		// A slow upload can outlast the Docker load timeout. Give Docker the
-		// full timeout after the last read, while still bounding a stalled Docker.
-		// This cannot interrupt a read from a stalled client. The proxy's
-		// requestBodyIdleTimeout ends those uploads.
+		// The Docker timeout restarts as data arrives so large uploads get the full
+		// load window after the last read. The proxy handles stalled client reads.
 		timer := time.AfterFunc(imageLoadTimeout, cancel)
 		defer timer.Stop()
 		if err := docker.LoadImageFromTar(ctx, cli, imageUploadReader{part, timer}); err != nil {
@@ -87,8 +83,7 @@ func (s *APIServer) handleImageUpload() http.HandlerFunc {
 	}
 }
 
-// Expose only Read to the Docker transport. Closing a multipart.Part would
-// drain the rest of the upload even if Docker rejected it immediately.
+// Closing the multipart part would drain even a rejected upload.
 type imageUploadReader struct {
 	part  *multipart.Part
 	timer *time.Timer

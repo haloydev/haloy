@@ -65,7 +65,6 @@ func resolveValueSources(ctx context.Context, sources []*config.ValueSource, pro
 		return nil
 	}
 
-	// Group and fetch secrets once for the selected sources.
 	groupedSources, err := groupSources(sources, providers, format, configDir)
 	if err != nil {
 		return fmt.Errorf("failed to group sources: %w", err)
@@ -147,13 +146,10 @@ func gatherTargetValueSources(tc *config.TargetConfig) []*config.ValueSource {
 // A unique key to identify a fetch operation (e.g., "onepassword:api_keys")
 type groupKey string
 
-// fetchGroup represents a single, bulk fetch operation to a provider.
 type fetchGroup struct {
-	provider   string // e.g., "onepassword"
-	sourceName string // e.g., "api_keys"
-	// The provider-specific configuration object
-	sourceConfig any
-	// The list of specific keys to extract from the fetched data
+	provider      string
+	sourceName    string
+	sourceConfig  any
 	keysToExtract map[string]bool
 }
 
@@ -161,19 +157,18 @@ type fetchGroup struct {
 func groupSources(sources []*config.ValueSource, providers *config.SecretProviders, configFormat string, configDir string) (map[groupKey]fetchGroup, error) {
 	groups := make(map[groupKey]fetchGroup)
 
-	// if there are no providers are defined we'll check if there are any from.secret in the config and return an error.
 	if providers == nil {
 		for _, vs := range sources {
 			if vs.From != nil && vs.From.Secret != "" {
 				return nil, fmt.Errorf("found 'from.secret' reference but no '%s' block is defined in the configuration", config.GetFieldNameForFormat(config.DeployConfig{}, "SecretProviders", configFormat))
 			}
 		}
-		return groups, nil // Only `env:` sources are possible, which don't need grouping.
+		return groups, nil
 	}
 
 	for _, vs := range sources {
 		if vs.From == nil || vs.From.Secret == "" {
-			continue // Skip plaintext values and 'env:' sources
+			continue
 		}
 
 		parts := strings.SplitN(vs.From.Secret, ":", 2)
@@ -203,9 +198,6 @@ func groupSources(sources []*config.ValueSource, providers *config.SecretProvide
 					sopsConfig.File = resolveSOPSPath(sopsConfig.File, configDir)
 					sourceConfig = sopsConfig
 				}
-				// case "doppler":
-				// 	sourceConfig, found = providers.Doppler[sourceName]
-				// 	// Add cases for other providers here
 			}
 
 			if !found {
@@ -242,7 +234,6 @@ func fetchGroupedSources(ctx context.Context, groups map[groupKey]fetchGroup) (m
 		case "sops":
 			config := group.sourceConfig.(config.SOPSSourceConfig)
 			fetchedSecrets, err = fetchFromSOPS(ctx, config)
-		// Add cases for other providers here
 		default:
 			err = fmt.Errorf("unsupported secret provider: %s", group.provider)
 		}
@@ -284,7 +275,6 @@ func extractValues(sources []*config.ValueSource, cache map[groupKey]map[string]
 
 			value, ok := fetchedGroup[extractKey]
 			if !ok {
-				// To provide a better error message, list available keys
 				availableKeys := make([]string, 0, len(fetchedGroup))
 				for k := range fetchedGroup {
 					availableKeys = append(availableKeys, k)
@@ -294,7 +284,6 @@ func extractValues(sources []*config.ValueSource, cache map[groupKey]map[string]
 			vs.Value = value
 		}
 
-		// Clear the 'From' block now that it's resolved.
 		vs.From = nil
 	}
 	return nil

@@ -29,21 +29,17 @@ const (
 	HaloydAPIHost = "127.0.0.1"
 	HaloydAPIPort = "9922"
 
-	// Environment variables
 	EnvVarAPIToken  = "HALOY_API_TOKEN"
 	EnvVarReplicaID = "HALOY_REPLICA_ID" // available in all containers.
-	EnvVarDataDir   = "HALOY_DATA_DIR"   // used to override default data directory.
-	EnvVarConfigDir = "HALOY_CONFIG_DIR" // used to override default config directory.
+	EnvVarDataDir   = "HALOY_DATA_DIR"
+	EnvVarConfigDir = "HALOY_CONFIG_DIR"
 	EnvVarDebug     = "HALOY_DEBUG"
 
-	// Default directories (system-wide installation)
 	SystemDataDir          = "/var/lib/haloy"
 	DefaultHaloydConfigDir = "/etc/haloy"
 
-	// Default config directory for haloy CLI
 	DefaultHaloyConfigDir = ".config/haloy"
 
-	// Subdirectories
 	DBDir          = "db"
 	CertStorageDir = "cert-storage"
 	LayersDir      = "layers"
@@ -52,11 +48,9 @@ const (
 	// haloy-proxy control socket.
 	ProxyDir = "proxy"
 
-	// Files inside ProxyDir
 	ProxySnapshotFileName = "snapshot.json"
 	ProxySocketFileName   = "haloy-proxy.sock"
 
-	// File names
 	HaloydConfigFileName   = "haloyd.yaml"
 	RegistriesFileName     = "registries.yaml"
 	ClientConfigFileName   = "client.yaml"
@@ -65,7 +59,6 @@ const (
 	DBFileName             = "haloy.db"
 )
 
-// File and directory permissions
 const (
 	ModeFileSecret  os.FileMode = 0o600 // secrets: .env, keys
 	ModeFileDefault os.FileMode = 0o644 // non-secret configs

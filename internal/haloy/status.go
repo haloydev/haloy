@@ -81,8 +81,6 @@ func getAppStatus(ctx context.Context, targetConfig *config.TargetConfig, target
 	path := fmt.Sprintf("status/%s", appName)
 	response, err := api.GetJSON[apitypes.AppStatusResponse](ctx, path)
 	if err != nil {
-
-		// Handle 404 specifically - app not deployed/running
 		if errors.Is(err, apiclient.ErrNotFound) {
 			return &PrefixedError{
 				Err:    fmt.Errorf("application '%s' is not currently deployed or running", appName),

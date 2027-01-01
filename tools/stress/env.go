@@ -52,7 +52,7 @@ type env struct {
 }
 
 func startEnv(ctx context.Context) (_ *env, err error) {
-	// The unix socket path must stay under ~104 bytes, so keep this short.
+	// A short base directory leaves room for the Unix socket name.
 	dir, err := os.MkdirTemp("", "haloy-stress")
 	if err != nil {
 		return nil, err

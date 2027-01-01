@@ -101,8 +101,7 @@ func TestShutdownForceClosesAPIUpgradeTunnel(t *testing.T) {
 		t.Fatal("backend API upgrade connection remained open")
 	}
 
-	// The tunnel must be closed now: reading should end in EOF or a reset,
-	// not a read timeout.
+	// A read timeout would mean the tunnel was still open.
 	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 	for {
 		if _, err := reader.ReadByte(); err != nil {

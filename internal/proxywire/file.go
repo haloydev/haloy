@@ -8,9 +8,8 @@ import (
 	"github.com/haloydev/haloy/internal/constants"
 )
 
-// WriteSnapshotFile atomically writes the snapshot as JSON to path using the
-// same tmp+rename pattern as certificate storage, so a concurrent reader sees
-// either the old or the new snapshot, never a partial write.
+// WriteSnapshotFile atomically replaces the JSON snapshot so readers never see a
+// partial write.
 func WriteSnapshotFile(path string, s *Snapshot) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {

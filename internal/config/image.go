@@ -48,17 +48,14 @@ const (
 )
 
 func (i *Image) ShouldBuild() bool {
-	// Build is explicitly set to false
 	if i.Build != nil && !*i.Build {
 		return false
 	}
 
-	// Build is set true, build regardless if Builder is present
 	if i.Build != nil && *i.Build {
 		return true
 	}
 
-	// Build isn't set, but BuildConfig is present
 	return i.BuildConfig != nil
 }
 
@@ -67,7 +64,6 @@ func (i *Image) GetEffectivePushStrategy() BuildPushOption {
 		return i.BuildConfig.Push
 	}
 
-	// Auto-detect based on registry auth presence
 	if i.RegistryAuth != nil {
 		return BuildPushOptionRegistry
 	}
@@ -86,7 +82,6 @@ func (i *Image) ImageRef() string {
 	repo := strings.TrimSpace(i.Repository)
 	tag := strings.TrimSpace(i.Tag)
 
-	// If repository already contains a tag, don't add another one
 	if strings.Contains(repo, ":") && tag == "" {
 		return repo
 	}
@@ -97,21 +92,15 @@ func (i *Image) ImageRef() string {
 	return fmt.Sprintf("%s:%s", repo, tag)
 }
 
-// GetRegistryServer returns the registry server for the image.
-// If explicitly set in RegistryAuth.Server, that value is used.
-// Otherwise, it parses the server from the Repository field.
-// Defaults to "docker.io" (Docker Hub) if no server can be determined.
+// GetRegistryServer uses the configured registry, then the repository host, falling
+// back to docker.io.
 func (i *Image) GetRegistryServer() string {
 	if i.RegistryAuth != nil && i.RegistryAuth.Server != "" {
 		return i.RegistryAuth.Server
 	}
 
-	// Default to Docker Hub
 	server := "docker.io"
 
-	// Try to parse server from repository
-	// e.g., "ghcr.io/user/repo" -> "ghcr.io"
-	// e.g., "localhost:5000/repo" -> "localhost:5000"
 	parts := strings.SplitN(i.Repository, "/", 2)
 	if len(parts) > 1 && (strings.Contains(parts[0], ".") || strings.Contains(parts[0], ":")) {
 		server = parts[0]
@@ -145,7 +134,7 @@ func (i *Image) Validate(format string) error {
 		}
 
 		if i.History.Strategy == HistoryStrategyRegistry {
-			// Prevent mutable tags with registry strategy
+			// Registry rollbacks depend on tags continuing to identify the same image.
 			tag := strings.TrimSpace(i.Tag)
 			if tag == "" || tag == "latest" {
 				return fmt.Errorf("image.tag cannot be 'latest' or empty with registry strategy - use immutable tags like 'v1.2.3'")
@@ -160,7 +149,6 @@ func (i *Image) Validate(format string) error {
 
 	if i.RegistryAuth != nil {
 		reg := i.RegistryAuth
-		// Server is optional; if empty, it will be parsed from Repository at runtime.
 		if strings.TrimSpace(reg.Server) != "" && strings.ContainsAny(reg.Server, " \t\n\r") {
 			return fmt.Errorf("image.registry.server '%s' contains whitespace", reg.Server)
 		}
@@ -215,7 +203,6 @@ func (h *ImageHistory) Validate() error {
 		}
 	}
 
-	// Count is required for both local and registry strategies
 	if h.Strategy == HistoryStrategyLocal || h.Strategy == HistoryStrategyRegistry {
 		if h.Count == nil {
 			return fmt.Errorf("image.history.count is required for %s strategy", h.Strategy)
@@ -225,7 +212,6 @@ func (h *ImageHistory) Validate() error {
 		}
 	}
 
-	// Pattern validation for registry strategy
 	if h.Strategy == HistoryStrategyRegistry && strings.TrimSpace(h.Pattern) == "" {
 		return fmt.Errorf("image.history.pattern is required for registry strategy")
 	}

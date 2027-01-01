@@ -8,7 +8,6 @@ import (
 	"github.com/haloydev/haloy/internal/constants"
 )
 
-// handleHealth returns a simple health check endpoint
 func (s *APIServer) handleHealth() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		response := apitypes.HealthResponse{

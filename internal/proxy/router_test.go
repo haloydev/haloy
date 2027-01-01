@@ -48,7 +48,6 @@ func TestRouteBuilder_AddRoute(t *testing.T) {
 				t.Fatalf("Build() error = %v", err)
 			}
 
-			// Check route exists with lowercased canonical
 			loweredCanonical := "example.com"
 			route := config.FindRoute(loweredCanonical)
 			if route == nil {
@@ -63,7 +62,6 @@ func TestRouteBuilder_AddRoute(t *testing.T) {
 				t.Errorf("len(Backends) = %d, want %d", len(route.Backends), len(tt.backends))
 			}
 
-			// Check aliases are lowercased and resolve to the same route
 			if len(route.Aliases) != len(tt.aliases) {
 				t.Fatalf("Aliases = %v, want %v", route.Aliases, tt.aliases)
 			}

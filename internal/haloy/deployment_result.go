@@ -21,7 +21,7 @@ func deploymentFlags(cmd *cobra.Command, quiet *bool, allow *[]string) {
 	cmd.Flags().StringArrayVar(allow, "allow-public-host", nil, "Allow removal of mTLS for this exact hostname (repeat for each hostname and alias)")
 }
 
-// Scope each authorization to a single selected target, including on multi-server deployments.
+// Each authorization applies to a single target, even across multiple servers.
 func domainPolicies(targets map[string]config.TargetConfig, allow []string) (map[string]apitypes.DomainPolicy, error) {
 	policies := make(map[string]apitypes.DomainPolicy)
 	public := make(map[string][]string)
@@ -63,8 +63,8 @@ func checkDomainSupport(target config.TargetConfig, caps serverCapabilities) err
 	return nil
 }
 
-// Allow for image retrieval, event batching, and the daemon's 15-minute update
-// deadline. SSE keepalives alone cannot establish deployment success.
+// The deadline covers image retrieval, event batching and the daemon's update window.
+// SSE keepalives alone give no indication of success.
 func waitForDeployment(ctx context.Context, api *apiclient.APIClient, id, prefix string, quiet bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()

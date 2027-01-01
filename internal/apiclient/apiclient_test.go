@@ -285,7 +285,6 @@ func TestHealthCheckRunsOncePerClient(t *testing.T) {
 	var healthChecks atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/health" {
-			// The first check fails, and must not count as done.
 			if healthChecks.Add(1) == 1 {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}

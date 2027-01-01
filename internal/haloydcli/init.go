@@ -42,7 +42,7 @@ Environment variables HALOY_DATA_DIR and HALOY_CONFIG_DIR can also be used.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 
-			// Determine directories - flags take priority, then env vars, then defaults
+			// Directory flags take precedence over environment variables and defaults.
 			dataDir := dataDirFlag
 			if dataDir == "" {
 				var err error
@@ -70,12 +70,10 @@ Environment variables HALOY_DATA_DIR and HALOY_CONFIG_DIR can also be used.`,
 				}
 			}()
 
-			// Check if Docker is installed and available
 			if _, err := exec.LookPath("docker"); err != nil {
 				return fmt.Errorf("docker executable not found: %w\nPlease ensure Docker is installed and in your PATH.\nDownload from: https://www.docker.com/get-started", err)
 			}
 
-			// Check if Docker daemon is running
 			dockerCheck := exec.CommandContext(ctx, "docker", "info")
 			if err := dockerCheck.Run(); err != nil {
 				return fmt.Errorf("Docker daemon is not running. Please start Docker and try again.")
@@ -100,7 +98,6 @@ Environment variables HALOY_DATA_DIR and HALOY_CONFIG_DIR can also be used.`,
 				return fmt.Errorf("failed to create config files: %w", err)
 			}
 
-			// Create required subdirectories
 			subdirs := []string{
 				constants.DBDir,
 				constants.CertStorageDir,
@@ -109,7 +106,6 @@ Environment variables HALOY_DATA_DIR and HALOY_CONFIG_DIR can also be used.`,
 				return fmt.Errorf("failed to create subdirectories: %w", err)
 			}
 
-			// Create Docker network
 			if err := ensureDockerNetwork(ctx); err != nil {
 				ui.Info("You can manually create it with:")
 				ui.Info("docker network create --driver bridge --attachable %s", constants.DockerNetwork)
@@ -158,7 +154,6 @@ func createConfigFiles(apiToken, domain, configDir string) error {
 		return fmt.Errorf("apiToken cannot be empty")
 	}
 
-	// Write .env file with API token
 	envPath := filepath.Join(configDir, constants.ConfigEnvFileName)
 	env := map[string]string{
 		constants.EnvVarAPIToken: apiToken,
@@ -170,7 +165,6 @@ func createConfigFiles(apiToken, domain, configDir string) error {
 		return fmt.Errorf("failed to set %s permissions: %w", constants.ConfigEnvFileName, err)
 	}
 
-	// Always write haloyd.yaml with defaults
 	haloydConfig := &config.HaloydConfig{}
 	haloydConfig.API.Domain = domain // may be empty
 	haloydConfig.HealthMonitor = config.HealthMonitorConfig{
@@ -204,13 +198,11 @@ func createSubdirectories(dataDir string, subdirs []string) error {
 }
 
 func ensureDockerNetwork(ctx interface{ Done() <-chan struct{} }) error {
-	// Check if network exists
 	checkCmd := exec.Command("docker", "network", "inspect", constants.DockerNetwork)
 	if err := checkCmd.Run(); err == nil {
-		return nil // Network exists
+		return nil
 	}
 
-	// Create network
 	createCmd := exec.Command("docker", "network", "create",
 		"--driver", "bridge",
 		"--attachable",

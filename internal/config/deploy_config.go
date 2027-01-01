@@ -22,15 +22,14 @@ type DeployConfig struct {
 }
 
 type TargetConfig struct {
-	// Name is the application name for this deployment.
-	// In a multi-target file, if this is omitted, the map key from 'targets' is used.
-	// In a single-deployment file, this is required at the top level.
+	// Name defaults to the target key in multi-target files and is required in
+	// single-target files.
 	Name string `json:"name,omitempty" yaml:"name,omitempty" toml:"name,omitempty"`
 
 	// Preset applies default configurations for specific use cases, like databases.
 	Preset Preset `json:"preset,omitempty" yaml:"preset,omitempty" toml:"preset,omitempty"`
 
-	// Image can be defined inline OR reference a named image (ImageKey) from the Images map
+	// Image can be defined inline or reference a named image via ImageKey.
 	Image              *Image             `json:"image,omitempty" yaml:"image,omitempty" toml:"image,omitempty"`
 	ImageKey           string             `json:"imageKey,omitempty" yaml:"image_key,omitempty" toml:"image_key,omitempty"`
 	Server             string             `json:"server,omitempty" yaml:"server,omitempty" toml:"server,omitempty"`
@@ -50,7 +49,7 @@ type TargetConfig struct {
 	PreDeploy          []string           `json:"preDeploy,omitempty" yaml:"pre_deploy,omitempty" toml:"pre_deploy,omitempty"`
 	PostDeploy         []string           `json:"postDeploy,omitempty" yaml:"post_deploy,omitempty" toml:"post_deploy,omitempty"`
 
-	// Non config fields. Not read from the config file and populated on load.
+	// These fields are populated during loading.
 	TargetName string `json:"-" yaml:"-" toml:"-"`
 	Format     string `json:"-" yaml:"-" toml:"-"`
 }
@@ -170,7 +169,7 @@ func (d *Domain) validate(allowCAFile bool) error {
 type EnvVar struct {
 	Name        string `json:"name" yaml:"name" toml:"name"`
 	ValueSource `mapstructure:",squash" yaml:",inline" toml:",inline"`
-	// BuildArg indicates this environment variable should also be included as a build argument.
+	// BuildArg also exposes this variable as a build argument.
 	BuildArg bool `json:"buildArg,omitempty" yaml:"build_arg,omitempty" toml:"build_arg,omitempty"`
 }
 
@@ -186,7 +185,7 @@ func (ev *EnvVar) Validate(format string) error {
 	return nil
 }
 
-// Using custom Port type so we can use both string and int for port in the config.
+// Port accepts both strings and integers in configuration files.
 type Port string
 
 func (p Port) String() string {
@@ -199,7 +198,6 @@ func PortDecodeHook() mapstructure.DecodeHookFuncType {
 		t reflect.Type,
 		data any,
 	) (any, error) {
-		// Only process if target type is Port
 		if t != reflect.TypeFor[Port]() {
 			return data, nil
 		}
@@ -212,7 +210,7 @@ func PortDecodeHook() mapstructure.DecodeHookFuncType {
 		case int64:
 			return Port(strconv.FormatInt(v, 10)), nil
 		case float64:
-			// Handle case where YAML/JSON might parse integers as floats
+			// Decoders can represent integer ports as floating-point numbers.
 			if v == float64(int(v)) {
 				return Port(strconv.Itoa(int(v))), nil
 			}

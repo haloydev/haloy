@@ -451,7 +451,7 @@ func TestDetectIndentUnit(t *testing.T) {
 				"key1: value1",
 				"key2: value2",
 			},
-			want: 2, // defaults to 2
+			want: 2,
 		},
 	}
 

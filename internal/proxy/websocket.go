@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// isWebSocketUpgrade checks if the request is a WebSocket upgrade request.
 func isWebSocketUpgrade(r *http.Request) bool {
 	upgrades := r.Header["Upgrade"]
 	if len(upgrades) == 0 || !strings.EqualFold(upgrades[0], "websocket") {
@@ -22,9 +21,8 @@ func isWebSocketUpgrade(r *http.Request) bool {
 	return false
 }
 
-// WebSocket tunnels must close both ways when either peer disconnects.
-// Hide the backend's CloseWrite so ReverseProxy won't wait indefinitely
-// for an idle backend after the client has gone away.
+// Hiding CloseWrite makes ReverseProxy close both directions on disconnect. Otherwise
+// it can wait indefinitely for an idle backend.
 func closeWebSocketOnDisconnect(res *http.Response) error {
 	if res.StatusCode == http.StatusSwitchingProtocols && strings.EqualFold(res.Header.Get("Upgrade"), "websocket") {
 		if conn, ok := res.Body.(io.ReadWriteCloser); ok {

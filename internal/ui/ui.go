@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/lipgloss/table"
 )
 
-// Colors
 var (
 	Amber     = lipgloss.Color("#F59E0B")
 	Blue      = lipgloss.Color("#3B82F6")
@@ -20,7 +19,6 @@ var (
 	Purple    = lipgloss.Color("#8B5CF6")
 )
 
-// Styles
 var (
 	s          = lipgloss.NewStyle()
 	titleStyle = s.Bold(true)

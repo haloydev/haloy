@@ -27,8 +27,7 @@ func describeClientCA(cert *x509.Certificate) string {
 	return fmt.Sprintf("%q (expires %s)", name, cert.NotAfter.UTC().Format(time.DateOnly))
 }
 
-// Bundles are validated before they get here, or come from a server that
-// validated them. Skip anything unreadable, since the callers only advise.
+// Unreadable certificates are skipped because these checks only produce warnings.
 func clientCAs(domain config.Domain) []*x509.Certificate {
 	if domain.ClientAuth == nil {
 		return nil
@@ -40,7 +39,6 @@ func clientCAs(domain config.Domain) []*x509.Certificate {
 	return certs
 }
 
-// Targets and replicas can repeat the same domain, so drop duplicate lines.
 func appendUnique(lines []string, line string) []string {
 	if slices.Contains(lines, line) {
 		return lines
@@ -123,8 +121,8 @@ func clientCAChangeWarnings(current, restored []config.Domain) []string {
 	return warnings
 }
 
-// A rollback restores the CA saved with the old deployment, which can undo a
-// rotation. This is advice only: a failed lookup must not block recovery.
+// Rollback can undo a CA rotation. A failed lookup suppresses the warning without
+// blocking recovery.
 func warnClientCAChanges(ctx context.Context, api *apiclient.APIClient, appName string, restored config.TargetConfig, prefix string) {
 	if !restored.RequiresClientAuth() {
 		return

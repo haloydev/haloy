@@ -38,8 +38,8 @@ func ConfigFromSnapshot(snap *proxywire.Snapshot) (*Config, error) {
 			backends = append(backends, Backend{IP: b.IP, Port: b.Port})
 		}
 		canonical := strings.ToLower(route.Canonical)
-		// Preserve legacy last-wins behavior for public routes, but never
-		// let a duplicate silently replace or change an mTLS policy.
+		// Duplicate public routes use the last entry. A duplicate involving mTLS could
+		// silently change the authentication policy.
 		if prev := rb.routes[canonical]; prev != nil && (prev.clientCAs != nil || route.ClientCAPEM != "") {
 			return nil, fmt.Errorf("duplicate client-authenticated domain %q", canonical)
 		}

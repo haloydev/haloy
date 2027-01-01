@@ -13,9 +13,7 @@ import (
 	"github.com/haloydev/haloy/internal/proxywire"
 )
 
-// A proxy without generation metadata normalizes to the legacy generation;
-// whether that satisfies the current build depends on the required
-// generation, so the expectation is derived rather than hardcoded.
+// A proxy without generation metadata counts as the legacy generation.
 func TestHandleVersionNormalizesLegacyProxyGeneration(t *testing.T) {
 	s := &APIServer{}
 	s.SetProxyStatusFunc(func(_ context.Context) (*proxywire.Status, error) {

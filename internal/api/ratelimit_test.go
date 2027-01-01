@@ -48,7 +48,6 @@ func TestClientIP_LoopbackWithoutForwardedFor(t *testing.T) {
 }
 
 func TestClientIP_NonLoopbackIgnoresForwardedFor(t *testing.T) {
-	// A direct external connection must not be able to pick its own bucket.
 	r := httptest.NewRequest("GET", "/v1/version", nil)
 	r.RemoteAddr = "203.0.113.9:44321"
 	r.Header.Set("X-Forwarded-For", "1.2.3.4")

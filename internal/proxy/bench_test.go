@@ -105,8 +105,7 @@ func BenchmarkProxySmallResponse(b *testing.B) {
 	})
 }
 
-// BenchmarkProxyMultiBackend measures round-robin proxying across 2 backends
-// (which enables failover support).
+// BenchmarkProxyMultiBackend exercises round-robin routing with failover enabled.
 func BenchmarkProxyMultiBackend(b *testing.B) {
 	body := make([]byte, 256)
 	b1, cleanup1 := startBenchBackend(b, body)
@@ -136,8 +135,8 @@ func BenchmarkProxyMultiBackend(b *testing.B) {
 	})
 }
 
-// BenchmarkProxyE2E_HTTPS measures full end-to-end TLS termination + routing +
-// reverse proxying over real loopback TCP sockets.
+// BenchmarkProxyE2E_HTTPS includes TLS termination and backend traffic over loopback
+// TCP.
 func BenchmarkProxyE2E_HTTPS(b *testing.B) {
 	for _, tc := range []struct {
 		name     string
@@ -172,7 +171,6 @@ func BenchmarkProxyE2E_HTTPS(b *testing.B) {
 			}
 			p.UpdateConfig(cfg)
 
-			// Bind an ephemeral TLS listener mirroring Proxy.Start's HTTPS server config.
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				b.Fatal(err)
@@ -215,7 +213,6 @@ func BenchmarkProxyE2E_HTTPS(b *testing.B) {
 			defer tr.CloseIdleConnections()
 			client := &http.Client{Transport: tr}
 
-			// Warm up one request and verify protocol negotiation.
 			resp, err := client.Get("https://example.com/warmup")
 			if err != nil {
 				b.Fatal(err)
@@ -251,7 +248,6 @@ func BenchmarkProxyE2E_HTTPS(b *testing.B) {
 	}
 }
 
-// BenchmarkHTTPHandlerRedirect measures port 80 -> 443 canonical redirect throughput.
 func BenchmarkHTTPHandlerRedirect(b *testing.B) {
 	p := newTestProxy()
 	rb := NewRouteBuilder()
@@ -274,7 +270,6 @@ func BenchmarkHTTPHandlerRedirect(b *testing.B) {
 	})
 }
 
-// BenchmarkCertManagerGetCertificate measures SNI certificate lookup on the TLS handshake path.
 func BenchmarkCertManagerGetCertificate(b *testing.B) {
 	certDir := b.TempDir()
 	writeSelfSignedPEM(b, certDir, "example.com")

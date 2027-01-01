@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// DebounceFunc defines the type for the function to be executed after debouncing.
 type DebounceFunc func()
 
 // Debouncer manages debouncing calls for different keys.
@@ -15,7 +14,6 @@ type Debouncer struct {
 	delay  time.Duration
 }
 
-// NewDebouncer creates a new Debouncer.
 func NewDebouncer(delay time.Duration) *Debouncer {
 	return &Debouncer{
 		timers: make(map[string]*time.Timer),

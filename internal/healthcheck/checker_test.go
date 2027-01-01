@@ -149,7 +149,7 @@ func TestHTTPChecker_Check_ContextCanceled(t *testing.T) {
 		defer closeServer()
 
 		ctx, cancel := context.WithCancel(t.Context())
-		cancel() // Cancel immediately
+		cancel()
 
 		result := checker.Check(ctx, target)
 
@@ -250,7 +250,6 @@ func TestHTTPChecker_CheckWithRetry_AllRetriesFail(t *testing.T) {
 		if result.Err == nil {
 			t.Error("CheckWithRetry should return error after all failures")
 		}
-		// Initial attempt + MaxRetries = 3 total calls
 		if callCount.Load() != 3 {
 			t.Errorf("Server called %d times, want 3", callCount.Load())
 		}

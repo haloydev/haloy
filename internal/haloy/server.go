@@ -111,8 +111,7 @@ func addServerURL(url, token string, force bool) error {
 		clientConfig = &config.ClientConfig{}
 	}
 
-	// Update the config in memory first, so a rejected server never touches
-	// stored tokens.
+	// Validating the updated config in memory leaves stored tokens intact on failure.
 	tokenEnv := tokenEnvForServer(clientConfig.Servers, normalizedURL)
 	if err := clientConfig.AddServer(normalizedURL, tokenEnv, force); err != nil {
 		return fmt.Errorf("failed to add server: %w", err)

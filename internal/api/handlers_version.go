@@ -10,8 +10,8 @@ import (
 	"github.com/haloydev/haloy/internal/proxywire"
 )
 
-// Only advertise client authentication when the running proxy enforces it.
-// Check again on deployment in case the proxy changed after CLI preflight.
+// Deployment rechecks client authentication support because the running proxy can
+// change after CLI preflight.
 func (s *APIServer) currentProxy(ctx context.Context) *proxywire.Status {
 	if s.proxyStatus == nil {
 		return nil

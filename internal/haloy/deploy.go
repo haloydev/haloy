@@ -65,7 +65,6 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 				return fmt.Errorf("mismatch between raw targets (%d) and resolved targets (%d). This indicates a configuration processing error.", len(rawTargets), len(resolvedTargets))
 			}
 
-			// Filter out protected targets when using --all without --include-protected
 			if flags.all && !flags.includeProtected {
 				var skippedTargets []string
 				for targetName, target := range rawTargets {
@@ -113,7 +112,6 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 
 			builds, pushes, uploads, localBuilds := ResolveImageBuilds(resolvedTargets)
 
-			// Check Docker availability before building
 			if len(builds) > 0 {
 				imageRefs := make([]string, 0, len(builds))
 				for imageRef := range builds {
@@ -130,14 +128,12 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 				}
 			}
 
-			// Upload images only to remote servers (skip localhost - image already in shared daemon)
 			for imageRef, targetConfigs := range uploads {
 				if err := UploadImage(ctx, imageRef, targetConfigs); err != nil {
 					return err
 				}
 			}
 
-			// Log skipped localhost uploads for visibility
 			for imageRef := range localBuilds {
 				ui.Info("Skipping upload for %s (localhost shares Docker daemon)", imageRef)
 			}
@@ -162,12 +158,10 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 				}
 			}
 
-			// Group targets by server so that deployments to the same server are serialized.
-			// This will prevent too many containers starting at the same time, avoids race conditions and conflicts.
-			// Targets that are on different server are run in paralell to speed things up.
+			// Deployments run in parallel across servers and serially within each
+			// server to limit simultaneous container starts.
 			servers := configloader.TargetsByServer(rawTargets)
 
-			// Create deployment IDs per app name
 			deploymentIDs := make(map[string]string)
 			for _, target := range resolvedTargets {
 				if _, exists := deploymentIDs[target.Name]; !exists {
@@ -179,7 +173,6 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 			for _, targetNames := range servers {
 				g.Go(func() error {
 					for _, targetName := range targetNames {
-
 						rawTargetConfig, rawTargetExists := rawTargets[targetName]
 						if !rawTargetExists {
 							return fmt.Errorf("could not find raw target for %s", targetName)
@@ -194,8 +187,8 @@ func DeployAppCmd(configPath *string, flags *appCmdFlags) *cobra.Command {
 							return fmt.Errorf("could not find deployment ID for app '%s'", resolvedTargetConfig.Name)
 						}
 
-						// Preserve secret references, but snapshot the public CA so
-						// rollback never depends on a file on the deploying machine.
+						// Rollbacks use saved secret references and a copy of the
+						// public CA, so they don't need the local CA file.
 						rawTargetConfig.Domains = resolvedTargetConfig.Domains
 						rollbackDeployConfig := config.DeployConfig{
 							TargetConfig:    rawTargetConfig,
@@ -279,7 +272,6 @@ func deployTarget(
 		return &PrefixedError{Err: fmt.Errorf("unable to get token: %w", err), Prefix: prefix}
 	}
 
-	// Send the deploy request
 	api, err := apiclient.New(server, token)
 	if err != nil {
 		return &PrefixedError{Err: fmt.Errorf("unable to create API client: %w", err), Prefix: prefix}
@@ -321,7 +313,6 @@ func deployTarget(
 func getHooksWorkDir(configPath string) string {
 	workDir := "."
 	if configPath != "." {
-		// If a specific config path was provided, use its directory
 		if stat, err := os.Stat(configPath); err == nil {
 			if stat.IsDir() {
 				workDir = configPath
@@ -333,8 +324,7 @@ func getHooksWorkDir(configPath string) string {
 	return workDir
 }
 
-// checkDockerAvailable verifies Docker daemon is running using a shell command.
-// This avoids importing the Docker client library which adds significant binary bloat.
+// Using the Docker CLI keeps the Docker client library out of the Haloy CLI binary.
 func checkDockerAvailable(ctx context.Context, imageRefs []string) error {
 	cmd := exec.CommandContext(ctx, "docker", "info")
 	cmd.Stdout = nil
@@ -345,8 +335,6 @@ func checkDockerAvailable(ctx context.Context, imageRefs []string) error {
 	return nil
 }
 
-// pushImageToRegistry pushes an image to a container registry using shell commands.
-// This avoids importing the Docker client library which adds significant binary bloat.
 func pushImageToRegistry(ctx context.Context, imageRef string, image *config.Image) error {
 	if image.RegistryAuth == nil {
 		return fmt.Errorf("no registry authentication configured for image %s", imageRef)
@@ -354,7 +342,6 @@ func pushImageToRegistry(ctx context.Context, imageRef string, image *config.Ima
 
 	server := image.GetRegistryServer()
 
-	// Check for empty credentials before attempting login
 	if image.RegistryAuth.Password.Value == "" {
 		return fmt.Errorf("registry password is empty for image %s - check that the environment variable is set and the .env file is being loaded", imageRef)
 	}

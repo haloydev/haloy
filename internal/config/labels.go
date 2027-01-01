@@ -17,14 +17,11 @@ const (
 	LabelPort            = "dev.haloy.port"              // optional
 	LabelMinReadySeconds = "dev.haloy.min-ready-seconds" // optional, default 0
 
-	// Format strings for indexed canonical domains and aliases.
-	// Use fmt.Sprintf(LabelDomainCanonical, index) to get "dev.haloy.domain.<index>"
 	LabelDomainCanonical = "dev.haloy.domain.%d"
-	// Use fmt.Sprintf(LabelDomainAlias, domainIndex, aliasIndex) to get "dev.haloy.domain.<domainIndex>.alias.<aliasIndex>"
-	LabelDomainAlias = "dev.haloy.domain.%d.alias.%d"
+	LabelDomainAlias     = "dev.haloy.domain.%d.alias.%d"
 
-	// Store each authenticated domain and its aliases together with their
-	// policy. Older daemons ignore this label and cannot serve a public route.
+	// Authenticated domains and aliases share a policy label that older daemons
+	// ignore, preventing accidental public routes.
 	LabelAuthenticatedDomainPrefix = "dev.haloy.authenticated-domain."
 	LabelAuthenticatedDomain       = LabelAuthenticatedDomainPrefix + "%d"
 )
@@ -38,7 +35,6 @@ type ContainerLabels struct {
 	Domains         []Domain
 }
 
-// Parse from docker labels to ContainerLabels struct.
 func ParseContainerLabels(labels map[string]string) (*ContainerLabels, error) {
 	cl := &ContainerLabels{
 		AppName:      labels[LabelAppName],
@@ -51,7 +47,6 @@ func ParseContainerLabels(labels map[string]string) (*ContainerLabels, error) {
 		cl.Port = constants.DefaultContainerPort
 	}
 
-	// Set HealthCheckPath with default value.
 	if v, ok := labels[LabelHealthCheckPath]; ok {
 		cl.HealthCheckPath = v
 	} else {
@@ -64,7 +59,6 @@ func ParseContainerLabels(labels map[string]string) (*ContainerLabels, error) {
 		}
 	}
 
-	// Parse domains
 	domainMap := make(map[int]*Domain)
 
 	for key, value := range labels {
@@ -101,7 +95,6 @@ func ParseContainerLabels(labels map[string]string) (*ContainerLabels, error) {
 		}
 	}
 
-	// Build the sorted slice of domains.
 	var indices []int
 	for i := range domainMap {
 		indices = append(indices, i)
@@ -111,7 +104,6 @@ func ParseContainerLabels(labels map[string]string) (*ContainerLabels, error) {
 		cl.Domains = append(cl.Domains, *domainMap[i])
 	}
 
-	// Validate the parsed labels.
 	if err := cl.Validate(); err != nil {
 		return nil, err
 	}
@@ -119,7 +111,6 @@ func ParseContainerLabels(labels map[string]string) (*ContainerLabels, error) {
 	return cl, nil
 }
 
-// getOrCreateDomain returns an existing *config.Domain from domainMap or creates a new one.
 func getOrCreateDomain(domainMap map[int]*Domain, idx int) *Domain {
 	if domain, exists := domainMap[idx]; exists {
 		return domain
@@ -141,7 +132,6 @@ func (cl *ContainerLabels) ToLabels() map[string]string {
 		labels[LabelMinReadySeconds] = strconv.Itoa(cl.MinReadySeconds)
 	}
 
-	// Iterate through the domains slice.
 	for i, domain := range cl.Domains {
 		if domain.ClientAuth != nil || domain.TrustedProxy != "" {
 			// Validated domains are JSON-safe strings. A marshal failure
@@ -151,11 +141,9 @@ func (cl *ContainerLabels) ToLabels() map[string]string {
 			continue
 		}
 
-		// Set canonical domain.
 		canonicalKey := fmt.Sprintf(LabelDomainCanonical, i)
 		labels[canonicalKey] = domain.Canonical
 
-		// Set aliases.
 		for j, alias := range domain.Aliases {
 			aliasKey := fmt.Sprintf(LabelDomainAlias, i, j)
 			labels[aliasKey] = alias
@@ -165,7 +153,6 @@ func (cl *ContainerLabels) ToLabels() map[string]string {
 	return labels
 }
 
-// We assume that all labels need to be present for the labels to be valid.
 func (cl *ContainerLabels) Validate() error {
 	if cl.AppName == "" {
 		return fmt.Errorf("appName is required")

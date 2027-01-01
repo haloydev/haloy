@@ -28,7 +28,7 @@ func setDockerHost(t *testing.T, handler http.Handler) {
 	t.Setenv("DOCKER_TLS_VERIFY", "")
 }
 
-// Use the production constructor so requests must use the daemon's negotiated version.
+// The production client negotiates the API version with the daemon.
 func fakeDockerClient(t *testing.T, api http.Handler) *client.Client {
 	t.Helper()
 	mux := http.NewServeMux()

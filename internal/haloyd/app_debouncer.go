@@ -52,8 +52,8 @@ func (d *appDebouncer) captureEvent(appName string, event ContainerEvent) {
 
 	d.capturedEvents[appName] = append(d.capturedEvents[appName], event)
 
-	// A steady stream of events (e.g. a crash-looping container) keeps resetting
-	// the timer, so cap the total wait at maxWait from the first captured event.
+	// maxWait bounds the delay from the first event even if a crash loop keeps
+	// resetting the timer.
 	deadline, ok := d.deadlines[appName]
 	if !ok {
 		deadline = time.Now().Add(d.maxWait)
@@ -64,7 +64,6 @@ func (d *appDebouncer) captureEvent(appName string, event ContainerEvent) {
 		wait = max(remaining, 0)
 	}
 
-	// Reset timer
 	if timer, ok := d.timers[appName]; ok {
 		timer.Stop()
 	}
@@ -86,7 +85,6 @@ func (d *appDebouncer) signalDone(appName string) {
 	latestEvent := capturedEvents[0]
 	var capturedStartEvent bool
 	for _, event := range capturedEvents {
-
 		if event.Labels.DeploymentID > latestEvent.Labels.DeploymentID {
 			latestEvent = event
 		}
@@ -112,14 +110,12 @@ func (d *appDebouncer) signalDone(appName string) {
 		CapturedStartEvent: capturedStartEvent,
 	}
 
-	// Cleanup
 	delete(d.timers, appName)
 	delete(d.deadlines, appName)
 	delete(d.capturedEvents, appName)
 
-	// Send after releasing the lock: a blocked send while holding the lock
-	// would deadlock the main loop if it is calling captureEvent at the same
-	// time, since the main loop is also the only receiver of output.
+	// The main loop is the only receiver and can be waiting for this lock in
+	// captureEvent. Sending under the lock could deadlock both goroutines.
 	d.mu.Unlock()
 
 	select {

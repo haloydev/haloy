@@ -31,13 +31,11 @@ const (
 // sockets and TCP sockets in TIME_WAIT included, unless the socket set
 // SO_REUSEADDR, which /proc/net does not show.
 type hostSocket struct {
-	Protocol string // "tcp" or "udp"
-	IP       net.IP
-	Port     int
-	// Listening is set for a listening TCP socket.
+	Protocol  string // "tcp" or "udp"
+	IP        net.IP
+	Port      int
 	Listening bool
-	// TimeWait is set for a closed TCP connection in TIME_WAIT.
-	TimeWait bool
+	TimeWait  bool
 	// Remote is the peer address of a connected socket: a TCP connection or
 	// a connected UDP socket. It is empty otherwise.
 	Remote string
@@ -47,7 +45,6 @@ func (s hostSocket) local() string {
 	return net.JoinHostPort(s.IP.String(), strconv.Itoa(s.Port)) + "/" + s.Protocol
 }
 
-// holder describes what holds the port, for error messages.
 func (s hostSocket) holder() string {
 	switch {
 	case s.Listening:

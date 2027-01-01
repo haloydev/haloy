@@ -12,8 +12,8 @@ import (
 	"github.com/haloydev/haloy/internal/apitypes"
 )
 
-// WriteImageTar streams a docker-loadable tar from cached layers to w.
-// The caller should mark the layers as used first, see TouchImageLayers.
+// WriteImageTar streams cached layers in Docker's tar format. TouchImageLayers
+// protects the layers from pruning before assembly.
 func (s *LayerStore) WriteImageTar(w io.Writer, req apitypes.ImageAssembleRequest) error {
 	tw := tar.NewWriter(w)
 
@@ -26,16 +26,12 @@ func (s *LayerStore) WriteImageTar(w io.Writer, req apitypes.ImageAssembleReques
 		return fmt.Errorf("failed to write manifest.json: %w", err)
 	}
 
-	// The config path is specified in the manifest (e.g., "sha256:abc123.json" or "abc123.json")
 	configPath := req.Manifest.Config
 	if err := writeToTar(tw, configPath, req.Config); err != nil {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
 
-	// The manifest.Layers contains paths like "<digest>/layer.tar"
 	for _, layerPath := range req.Manifest.Layers {
-		// Extract the digest from the layer path
-		// Format is typically "sha256:abc123/layer.tar" or just "abc123/layer.tar"
 		digest, err := extractDigestFromLayerPath(layerPath)
 		if err != nil {
 			return fmt.Errorf("failed to parse layer path %s: %w", layerPath, err)
@@ -63,8 +59,6 @@ func (s *LayerStore) WriteImageTar(w io.Writer, req apitypes.ImageAssembleReques
 				return fmt.Errorf("failed to write VERSION for layer %s: %w", digest, err)
 			}
 
-			// Write minimal json file for this layer directory
-			// This is expected by docker load for legacy format compatibility
 			layerJSONPath := filepath.Join(layerDir, "json")
 			layerJSON := fmt.Sprintf(`{"id":"%s"}`, strings.TrimSuffix(filepath.Base(layerDir), "/"))
 			if err := writeToTar(tw, layerJSONPath, []byte(layerJSON)); err != nil {
@@ -81,7 +75,6 @@ func (s *LayerStore) WriteImageTar(w io.Writer, req apitypes.ImageAssembleReques
 	// when blob digests differ from diff IDs (compressed docker save output).
 	if diffIDs := diffIDsByDigest(req.Config, req.Manifest.Layers); len(diffIDs) > 0 {
 		if err := s.db.SetLayerDiffIDs(diffIDs); err != nil {
-			// Non-fatal, just log
 			fmt.Printf("Warning: failed to record layer diff IDs: %v\n", err)
 		}
 	}
@@ -116,34 +109,27 @@ func diffIDsByDigest(configJSON []byte, layerPaths []string) map[string]string {
 	return diffIDs
 }
 
-// extractDigestFromLayerPath extracts the sha256 digest from a layer path
-// Handles formats like "blobs/sha256/<hash>", "blobs/sha256/<hash>/layer.tar", "sha256:<hash>/layer.tar", or "<hash>/layer.tar"
+// Layer paths can identify an OCI blob directly or a directory containing layer.tar.
 func extractDigestFromLayerPath(layerPath string) (string, error) {
 	dir := filepath.Dir(layerPath)
 
-	// Handle modern Docker buildkit OCI format: blobs/sha256/<hash>
-	// where the file itself is named with the hash (no layer.tar subdirectory)
 	if dir == "blobs/sha256" {
 		hash := filepath.Base(layerPath)
 		return "sha256:" + hash, nil
 	}
 
-	// Handle older buildkit format: blobs/sha256/<hash>/layer.tar
 	if after, ok := strings.CutPrefix(dir, "blobs/sha256/"); ok {
 		hash := after
 		return "sha256:" + hash, nil
 	}
 
-	// Handle legacy format: sha256:<hash>/layer.tar
 	if strings.HasPrefix(dir, "sha256:") {
 		return dir, nil
 	}
 
-	// Handle simple format: <hash>/layer.tar
 	return "sha256:" + dir, nil
 }
 
-// writeToTar writes data to the tar archive at the specified path
 func writeToTar(tw *tar.Writer, name string, data []byte) error {
 	header := &tar.Header{
 		Name: name,
@@ -157,7 +143,6 @@ func writeToTar(tw *tar.Writer, name string, data []byte) error {
 	return err
 }
 
-// copyFileToTar copies a file from disk into the tar archive
 func copyFileToTar(tw *tar.Writer, tarPath string, filePath string) error {
 	file, err := os.Open(filePath)
 	if err != nil {

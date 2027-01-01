@@ -36,7 +36,6 @@ func TestUpdateDeploymentsTracksFailedDeployments(t *testing.T) {
 		t.Fatal("expected no failed deployments initially")
 	}
 
-	// All containers die
 	dm.UpdateDeployments(nil)
 
 	failed := dm.FailedDeployments()
@@ -79,7 +78,6 @@ func TestFailedDeploymentsClearedOnRedeploy(t *testing.T) {
 		t.Fatal("expected 1 failed deployment after container death")
 	}
 
-	// Re-deploy with new deployment ID
 	newLabels := &config.ContainerLabels{
 		AppName:      "myapp",
 		DeploymentID: "deploy-2",

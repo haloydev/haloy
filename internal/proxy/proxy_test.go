@@ -105,7 +105,6 @@ func TestNextBackendIndex_RoundRobin(t *testing.T) {
 		},
 	}
 
-	// Expect round-robin order: 1, 2, 3, 1, 2, 3, ...
 	expected := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.1", "10.0.0.2", "10.0.0.3"}
 
 	for i, expectedIP := range expected {
@@ -209,7 +208,6 @@ func TestUpdateConfig(t *testing.T) {
 		t.Errorf("APIDomain() = %q, want %q", got.APIDomain(), "api.example.com")
 	}
 
-	// The route table must be forwarded to the cert loader.
 	if recorder.config != newConfig {
 		t.Error("UpdateConfig() did not forward the route table to the cert loader")
 	}
@@ -244,7 +242,7 @@ func TestHTTPHandler_LocalhostAPIRequiresLoopback(t *testing.T) {
 
 	handler := p.httpHandler()
 
-	// A remote client spoofing Host: localhost must not reach the API.
+	// A remote client can spoof Host even when its peer address is public.
 	r := httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
 	r.RemoteAddr = "203.0.113.9:44321"
 	w := httptest.NewRecorder()
@@ -253,7 +251,6 @@ func TestHTTPHandler_LocalhostAPIRequiresLoopback(t *testing.T) {
 		t.Errorf("remote request with Host localhost: status = %d, want %d (redirect, not API)", w.Code, http.StatusMovedPermanently)
 	}
 
-	// A genuine loopback connection gets the API.
 	r = httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
 	r.RemoteAddr = "127.0.0.1:53422"
 	w = httptest.NewRecorder()
@@ -262,7 +259,6 @@ func TestHTTPHandler_LocalhostAPIRequiresLoopback(t *testing.T) {
 		t.Errorf("loopback request with Host localhost: status = %d body = %q, want API response", w.Code, w.Body.String())
 	}
 
-	// IPv6 loopback works too.
 	r = httptest.NewRequest(http.MethodGet, "http://localhost/", nil)
 	r.RemoteAddr = "[::1]:53423"
 	w = httptest.NewRecorder()
@@ -358,7 +354,7 @@ func failoverBackends(t *testing.T, handler http.HandlerFunc) (dead, live Backen
 }
 
 func countBackendDials(p *Proxy) func() uint32 {
-	// Force each attempt to open a connection so we can count retries.
+	// A fresh connection per attempt makes retries observable.
 	p.transport.DisableKeepAlives = true
 	dial := p.transport.DialContext
 	var dials atomic.Uint32
@@ -369,7 +365,6 @@ func countBackendDials(p *Proxy) func() uint32 {
 	return dials.Load
 }
 
-// proxyToBackend compiles route's backends and proxies the request to them.
 func (p *Proxy) proxyToBackend(w http.ResponseWriter, r *http.Request, route *Route, startTime time.Time) {
 	backends := make([]compiledBackend, len(route.Backends))
 	for i, b := range route.Backends {
@@ -657,9 +652,7 @@ func TestStartAndShutdown(t *testing.T) {
 	}
 }
 
-// The control plane can spend minutes loading an uploaded image before it
-// writes a response, so API traffic must not share the application backend's
-// response header timeout.
+// Docker can take minutes to load an image before the API sends response headers.
 func TestProxyToAPIBackend_NotBoundByAppResponseHeaderTimeout(t *testing.T) {
 	const backendDelay = 200 * time.Millisecond
 	slowBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -678,12 +671,10 @@ func TestProxyToAPIBackend_NotBoundByAppResponseHeaderTimeout(t *testing.T) {
 	}
 
 	p := newTestProxy()
-	// Shrink the app timeout far below the backend delay so the test proves the
-	// API path uses a different transport, not just a longer timeout.
+	// The backend delay exceeds only the application timeout.
 	p.transport.ResponseHeaderTimeout = backendDelay / 4
 
-	// imageLoadTimeout in internal/api is 10 minutes; the API transport must
-	// wait at least that long or image uploads fail at the proxy.
+	// The proxy's timeout covers the API's full image load window.
 	if p.apiTransport.ResponseHeaderTimeout < 10*time.Minute {
 		t.Fatalf("apiTransport.ResponseHeaderTimeout = %s, want >= 10m to cover image loads", p.apiTransport.ResponseHeaderTimeout)
 	}
@@ -715,9 +706,6 @@ func TestProxyToAPIBackend_NotBoundByAppResponseHeaderTimeout(t *testing.T) {
 	}
 }
 
-// newRedirectTestProxy builds a proxy with one route: example.com canonical,
-// www.example.com alias, and no backends (redirects happen before backend
-// selection, so none are needed).
 func newRedirectTestProxy(t *testing.T) *Proxy {
 	t.Helper()
 	p := newTestProxy()
@@ -878,9 +866,7 @@ func BenchmarkProxyToBackend(b *testing.B) {
 	})
 }
 
-// Running the haloy CLI on the server against localhost must work with and
-// without an API domain, while remote clients cannot get to the API by sending
-// Host: localhost.
+// Local CLI access works independently of the configured API domain.
 func TestLocalhostAPIAccess(t *testing.T) {
 	apiBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "api")

@@ -39,10 +39,9 @@ func ParseClientCAs(bundle string) (*x509.CertPool, error) {
 	return pool, nil
 }
 
-// ParseClientCACertificates returns the certificates in a public CA bundle.
-// AppendCertsFromPEM would silently skip malformed blocks, private keys and
-// other unexpected material. Validity dates are not checked, because expiry
-// must not invalidate a saved deployment or the proxy's whole snapshot.
+// ParseClientCACertificates rejects malformed blocks and private keys that
+// AppendCertsFromPEM would silently skip. Expired certificates remain parseable so a
+// saved deployment or routing snapshot can still load.
 func ParseClientCACertificates(bundle string) ([]*x509.Certificate, error) {
 	data := bytes.TrimSpace([]byte(bundle))
 	if len(data) == 0 {
@@ -52,8 +51,8 @@ func ParseClientCACertificates(bundle string) ([]*x509.Certificate, error) {
 	var certs []*x509.Certificate
 	for len(data) > 0 {
 		block, rest := pem.Decode(data)
-		// Decode searches ahead for the next valid block. Check that it
-		// consumed exactly one block, starting at the first byte.
+		// Decode can skip malformed data before a valid block, so the exact input
+		// consumed matters.
 		if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 ||
 			!bytes.HasPrefix(data, []byte("-----BEGIN CERTIFICATE-----")) ||
 			bytes.Count(data[:len(data)-len(rest)], []byte("-----BEGIN ")) != 1 {

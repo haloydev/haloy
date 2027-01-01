@@ -29,7 +29,6 @@
 
 set -e
 
-# --- Parse arguments ---
 for arg in "$@"; do
     case "$arg" in
         --version=*)
@@ -47,7 +46,6 @@ for arg in "$@"; do
     esac
 done
 
-# --- Colors and output helpers ---
 setup_colors() {
     if [ -t 1 ] && command -v tput >/dev/null 2>&1; then
         GREEN=$(tput setaf 2)
@@ -96,7 +94,6 @@ error_exit() {
     exit 1
 }
 
-# --- Detect download tool ---
 if command -v curl >/dev/null 2>&1; then
     FETCH="curl"
 elif command -v wget >/dev/null 2>&1; then
@@ -123,7 +120,6 @@ fetch_to_file() {
     fi
 }
 
-# --- Public IP detection ---
 detect_public_ip() {
     if [ "$FETCH" = "curl" ]; then
         curl -sS --max-time 5 https://api.ipify.org 2>/dev/null || echo ""
@@ -132,7 +128,6 @@ detect_public_ip() {
     fi
 }
 
-# --- Init system detection ---
 detect_init_system() {
     if [ -d /run/systemd/system ]; then
         echo "systemd"
@@ -145,10 +140,8 @@ detect_init_system() {
     fi
 }
 
-# --- Docker installation ---
 install_docker() {
-    # Fedora 43+ uses dnf5 where older config-manager flags can break.
-    # Install Docker via repofile to avoid dnf4/dnf5 CLI differences.
+    # A repo file works across dnf4 and dnf5 despite their different config-manager flags.
     if [ -f /etc/os-release ]; then
         DISTRO_ID=$(sed -n 's/^ID=//p' /etc/os-release | head -n 1 | tr -d '"')
         if [ "$DISTRO_ID" = "fedora" ]; then
@@ -169,7 +162,6 @@ install_docker() {
     fetch https://sh.haloy.dev/install-docker.sh | sh || return 1
 }
 
-# --- Main installation ---
 main() {
     setup_colors
 
@@ -178,7 +170,6 @@ main() {
     echo "  ${BOLD}Haloy Server Installation${RESET}"
     echo "=============================================="
 
-    # Check root
     if [ "$(id -u)" -ne 0 ]; then
         error_exit "This script must be run as root" \
             "Run with: sudo sh install-haloyd.sh" \
@@ -192,7 +183,6 @@ main() {
         fi
     done
 
-    # --- Step 1: Detect system ---
     step "Detecting system configuration"
 
     OS=$(uname -s)
@@ -226,10 +216,8 @@ main() {
     INIT_SYSTEM=$(detect_init_system)
     success "Init system: $INIT_SYSTEM"
 
-    # --- Step 2: Check prerequisites ---
     step "Checking prerequisites"
 
-    # Check Docker
     if ! command -v docker >/dev/null 2>&1; then
         if [ "$SKIP_DOCKER_INSTALL" = "true" ]; then
             error_exit "Docker is not installed" \
@@ -244,7 +232,6 @@ main() {
     DOCKER_VERSION=$(docker --version 2>/dev/null | awk '{print $3}' | tr -d ',')
     success "Docker: $DOCKER_VERSION"
 
-    # Check Docker daemon is running
     if ! docker info >/dev/null 2>&1; then
         error_exit "Docker daemon is not running" \
             "Start Docker with: systemctl start docker" \
@@ -252,7 +239,6 @@ main() {
     fi
     success "Docker daemon: running"
 
-    # Check disk space (at least 500MB free in /var/lib)
     AVAILABLE_MB=$(df -m /var/lib 2>/dev/null | tail -1 | awk '{print $4}')
     if [ -n "$AVAILABLE_MB" ] && [ "$AVAILABLE_MB" -lt 500 ]; then
         warn "Low disk space: ${AVAILABLE_MB}MB available (500MB+ recommended)"
@@ -260,7 +246,6 @@ main() {
         success "Disk space: ${AVAILABLE_MB}MB available"
     fi
 
-    # --- Step 3: Create haloy user ---
     step "Creating haloy system user"
 
     if id "haloy" >/dev/null 2>&1; then
@@ -272,7 +257,6 @@ main() {
         success "Created system user 'haloy'"
     fi
 
-    # Add haloy to docker group
     if getent group docker >/dev/null 2>&1; then
         usermod -aG docker haloy 2>/dev/null || adduser haloy docker 2>/dev/null || true
         success "Added 'haloy' to docker group"
@@ -280,12 +264,9 @@ main() {
         warn "Docker group not found - haloy may not be able to access Docker"
     fi
 
-    # --- Step 4: Download binaries ---
     step "Downloading haloyd and haloy-proxy"
 
-    # Determine version
     if [ -z "$VERSION" ]; then
-        # Get latest release
         VERSION=$(fetch "https://api.github.com/repos/haloydev/haloy/releases/latest" 2>/dev/null | \
             sed -n 's/.*"tag_name": "\([^"]*\)".*/\1/p' || echo "")
 
@@ -327,10 +308,8 @@ main() {
     chmod +x "$PROXY_INSTALL_PATH"
     success "Installed to $PROXY_INSTALL_PATH"
 
-    # Set capabilities for non-systemd systems (allows the proxy to bind
-    # ports 80/443 as non-root; haloyd only binds loopback ports)
+    # Outside systemd the proxy needs a file capability to bind ports 80 and 443.
     if [ "$INIT_SYSTEM" != "systemd" ]; then
-        # Install libcap if setcap is not available
         if ! command -v setcap >/dev/null 2>&1; then
             if command -v apk >/dev/null 2>&1; then
                 apk add --no-cache libcap >/dev/null 2>&1 || true
@@ -352,7 +331,6 @@ main() {
         fi
     fi
 
-    # --- Step 5: Initialize Haloy ---
     step "Initializing Haloy"
 
     INIT_ARGS=""
@@ -360,7 +338,6 @@ main() {
         INIT_ARGS="$INIT_ARGS --api-domain=$API_DOMAIN"
     fi
 
-    # Run init (may fail if already initialized, that's OK)
     if [ -d /var/lib/haloy ] && [ -d /etc/haloy ]; then
         warn "Haloy directories already exist, skipping init"
         warn "Use 'haloyd init --override' to reinitialize"
@@ -370,7 +347,6 @@ main() {
         success "Configuration created"
     fi
 
-    # --- Step 6: Set ownership ---
     step "Setting file permissions"
 
     chown -R haloy:haloy /var/lib/haloy
@@ -379,7 +355,6 @@ main() {
     chmod 700 /etc/haloy
     success "Ownership set to haloy:haloy"
 
-    # --- Step 7: Install service ---
     step "Installing service"
 
     case "$INIT_SYSTEM" in
@@ -398,7 +373,6 @@ main() {
             ;;
     esac
 
-    # --- Step 8: Start services ---
     step "Starting services"
 
     if [ "$SKIP_START" = "true" ]; then
@@ -440,16 +414,12 @@ main() {
         esac
     fi
 
-    # --- Done ---
     print_success
 }
 
-# --- Service file installers ---
-
 install_systemd_service() {
-    # haloy-proxy owns ports 80/443 (hence the bind capability) and keeps
-    # serving traffic while haloyd restarts or upgrades. It does not depend
-    # on docker: routes come from the snapshot file and the haloyd socket.
+    # The proxy can serve routes from its snapshot without Docker or haloyd.
+    # Only the proxy needs permission to bind ports 80 and 443.
     cat > /etc/systemd/system/haloy-proxy.service << 'EOF'
 [Unit]
 Description=Haloy Proxy
@@ -483,9 +453,7 @@ LimitNOFILE=65536
 WantedBy=multi-user.target
 EOF
 
-    # haloyd is the control plane; it binds only loopback ports so it needs
-    # no capabilities. Wants/After (not Requires) haloy-proxy: restarting
-    # one must never restart the other.
+    # Wants and After allow haloyd to restart independently of the proxy.
     cat > /etc/systemd/system/haloyd.service << 'EOF'
 [Unit]
 Description=Haloy Daemon
@@ -666,15 +634,12 @@ EOF
     chmod +x "/etc/init.d/${SVC_NAME}"
 }
 
-# --- Success message ---
 print_success() {
-    # Get API token
     API_TOKEN=""
     if [ -f /etc/haloy/.env ]; then
         API_TOKEN=$(grep "HALOY_API_TOKEN" /etc/haloy/.env 2>/dev/null | cut -d'=' -f2 | tr -d '"')
     fi
 
-    # Detect public IP
     PUBLIC_IP=$(detect_public_ip)
 
     echo ""
@@ -701,9 +666,7 @@ print_success() {
         echo ""
     fi
 
-    # Show different output based on whether domain is configured
     if [ -z "$API_DOMAIN" ]; then
-        # Unconfigured: show warning and setup instructions
         echo "  ${YELLOW}⚠${RESET} ${BOLD}Configuration Required${RESET}"
         echo ""
         echo "  Choose how to reach the Haloy API:"
@@ -739,7 +702,6 @@ print_success() {
         echo "  Once the domain is configured, add this server on your local machine:"
         echo "    haloy server add YOUR_DOMAIN $API_TOKEN"
     else
-        # Configured: show useful commands and next step
         echo "  ${BOLD}Useful Commands:${RESET}"
         case "$INIT_SYSTEM" in
             systemd)

@@ -12,12 +12,11 @@ import (
 
 func (dc *DeployConfig) Validate() error {
 	if len(dc.Targets) > 0 {
-		// Multi-target config: check for duplicate names
 		names := make(map[string]string) // name -> targetKey
 		for targetKey, target := range dc.Targets {
 			name := target.Name
 			if name == "" {
-				name = targetKey // Will use target key as name after merge
+				name = targetKey
 			}
 			if existingKey, exists := names[name]; exists {
 				return fmt.Errorf("duplicate name '%s' found in targets '%s' and '%s'", name, existingKey, targetKey)
@@ -25,7 +24,6 @@ func (dc *DeployConfig) Validate() error {
 			names[name] = targetKey
 		}
 	} else {
-		// Single-target config: require global name
 		if dc.Name == "" {
 			return errors.New("'name' is required for single-target configurations")
 		}
@@ -88,7 +86,8 @@ func (tc *TargetConfig) validate(format string, allowCAFile bool) error {
 		}
 	}
 
-	// We can't use default deployment strategy if we want to use static naming because we can't have two container running with the same name.
+	// Docker cannot run the old and new containers under the same name during a
+	// rolling deployment.
 	if tc.NamingStrategy == NamingStrategyStatic && tc.DeploymentStrategy != DeploymentStrategyReplace {
 		return fmt.Errorf("%s 'static' requires %s 'replace' (you cannot use rolling updates with fixed container names)", GetFieldNameForFormat(TargetConfig{}, "NamingStrategy", format), GetFieldNameForFormat(TargetConfig{}, "DeploymentStrategy", format))
 	}
@@ -104,9 +103,8 @@ func (tc *TargetConfig) validate(format string, allowCAFile bool) error {
 		}
 	}
 
-	// Rolling hands traffic over through the proxy, which only routes by domain.
-	// A target without domains has nothing to hand over and no stable address
-	// under dynamic container names, so only replace can retire its old containers.
+	// Rolling deployments rely on the proxy to switch traffic between containers,
+	// which requires a domain.
 	if len(tc.Domains) == 0 && tc.DeploymentStrategy == DeploymentStrategyRolling {
 		field := GetFieldNameForFormat(TargetConfig{}, "DeploymentStrategy", format)
 		return fmt.Errorf("%s 'rolling' requires at least one domain: a target without domains has no stable address for a zero-downtime cutover. Set %s 'replace' on this target, or remove the global 'rolling' setting", field, field)
@@ -201,9 +199,7 @@ func (tc *TargetConfig) validatePorts(format string) error {
 }
 
 func isValidAppName(name string) bool {
-	// Only allow alphanumeric, hyphens, and underscores
-	// Must start with alphanumeric character
-	// This is to satisfy docker container name restrictions
+	// Application names also form part of Docker container names.
 	matched, err := regexp.MatchString(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`, name)
 	if err != nil {
 		return false

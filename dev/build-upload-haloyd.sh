@@ -2,8 +2,7 @@
 
 set -e
 
-# Build and deploy haloyd daemon to a remote server for development testing.
-# haloyd runs as a native binary via systemd (not in Docker).
+# Build and install development binaries locally or over SSH.
 
 USER_INSTALL=false
 WITH_PROXY=false
@@ -96,18 +95,15 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 version=$(HALOY_VERSION="$VERSION_OVERRIDE" HALOY_VERSION_SUFFIX="$VERSION_SUFFIX" "$SCRIPT_DIR/get-version.sh")
 echo "Building version: $version"
 
-# Always build for Linux amd64 (server platform)
 GOOS="linux"
 GOARCH="amd64"
 echo "Building for platform: $GOOS/$GOARCH"
 
-# Build the binary to a temp directory to avoid conflicts with existing directories
 BUILD_DIR=$(mktemp -d)
 DAEMON_BUILD_PATH="$BUILD_DIR/$DAEMON_BINARY_NAME"
 PROXY_BINARY_NAME=haloy-proxy
 PROXY_BUILD_PATH="$BUILD_DIR/$PROXY_BINARY_NAME"
 
-# Using same flags as production: -s -w strips debug symbols, -trimpath for reproducible builds
 echo "Building haloyd daemon..."
 (
     cd "$REPO_ROOT"
@@ -122,10 +118,8 @@ if [ "$WITH_PROXY" = true ]; then
     )
 fi
 
-# Deploy
 if [ "$TARGET_HOST" = "localhost" ] || [ "$TARGET_HOST" = "127.0.0.1" ]; then
     if [ "$USER_INSTALL" = true ]; then
-        # User install: ~/.local/bin (no sudo)
         INSTALL_DIR="$HOME/.local/bin"
         echo "Installing to $INSTALL_DIR..."
         mkdir -p "$INSTALL_DIR"
@@ -136,7 +130,6 @@ if [ "$TARGET_HOST" = "localhost" ] || [ "$TARGET_HOST" = "127.0.0.1" ]; then
             chmod +x "$INSTALL_DIR/$PROXY_BINARY_NAME"
         fi
     else
-        # System install: /usr/local/bin (requires sudo)
         INSTALL_DIR="/usr/local/bin"
         if [ "$LOCAL_IS_ROOT" = true ]; then
             echo "Installing to $INSTALL_DIR..."
@@ -179,14 +172,12 @@ else
         scp "$PROXY_BUILD_PATH" "${SSH_TARGET}":/tmp/$PROXY_BINARY_NAME
     fi
     if [ "$USER_INSTALL" = true ]; then
-        # User install: ~/.local/bin (no sudo)
         INSTALL_DIR="~/.local/bin"
         ssh "$SSH_TARGET" "mkdir -p \$HOME/.local/bin && mv /tmp/$DAEMON_BINARY_NAME \$HOME/.local/bin/$DAEMON_BINARY_NAME && chmod +x \$HOME/.local/bin/$DAEMON_BINARY_NAME"
         if [ "$WITH_PROXY" = true ]; then
             ssh "$SSH_TARGET" "mv /tmp/$PROXY_BINARY_NAME \$HOME/.local/bin/$PROXY_BINARY_NAME && chmod +x \$HOME/.local/bin/$PROXY_BINARY_NAME"
         fi
     else
-        # System install: /usr/local/bin (requires sudo)
         INSTALL_DIR="/usr/local/bin"
         if [ "$TARGET_USER" = "root" ]; then
             SUDO=""
@@ -200,7 +191,6 @@ else
     fi
 fi
 
-# Cleanup build directory
 rm -rf "$BUILD_DIR"
 
 echo ""

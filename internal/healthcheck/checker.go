@@ -9,19 +9,17 @@ import (
 	"time"
 )
 
-// HTTPChecker performs HTTP health checks on targets.
 type HTTPChecker struct {
 	client *http.Client
 }
 
-// NewHTTPChecker creates a new HTTP health checker with the given timeout.
 func NewHTTPChecker(timeout time.Duration) *HTTPChecker {
 	return newHTTPCheckerWithClient(&http.Client{
 		Transport: &http.Transport{
 			DialContext: (&net.Dialer{
 				Timeout: timeout,
 			}).DialContext,
-			DisableKeepAlives:     true, // Don't reuse connections for health checks
+			DisableKeepAlives:     true,
 			MaxIdleConns:          0,
 			IdleConnTimeout:       0,
 			TLSHandshakeTimeout:   timeout,
@@ -33,14 +31,13 @@ func NewHTTPChecker(timeout time.Duration) *HTTPChecker {
 func newHTTPCheckerWithClient(client *http.Client, timeout time.Duration) *HTTPChecker {
 	client.Timeout = timeout
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		// Don't follow redirects for health checks
+		// A redirect is itself a health check result.
 		return http.ErrUseLastResponse
 	}
 	return &HTTPChecker{client: client}
 }
 
-// Check performs a health check on the given target.
-// A target is considered healthy if the HTTP request succeeds with a 2xx or 3xx status code.
+// Check treats HTTP 2xx and 3xx responses as healthy.
 func (c *HTTPChecker) Check(ctx context.Context, target Target) Result {
 	start := time.Now()
 
@@ -69,7 +66,6 @@ func (c *HTTPChecker) Check(ctx context.Context, target Target) Result {
 	}
 	defer resp.Body.Close()
 
-	// Consider 2xx and 3xx status codes as healthy
 	healthy := resp.StatusCode >= 200 && resp.StatusCode < 400
 	var checkErr error
 	if !healthy {
@@ -84,11 +80,10 @@ func (c *HTTPChecker) Check(ctx context.Context, target Target) Result {
 	}
 }
 
-// RetryConfig holds configuration for retry behavior.
 type RetryConfig struct {
-	MaxRetries     int           // Maximum number of retry attempts
-	InitialBackoff time.Duration // Initial backoff duration
-	MaxBackoff     time.Duration // Maximum backoff duration
+	MaxRetries     int
+	InitialBackoff time.Duration
+	MaxBackoff     time.Duration
 }
 
 // DefaultRetryConfig returns the default retry configuration for initial deployment.
@@ -100,9 +95,7 @@ func DefaultRetryConfig() RetryConfig {
 	}
 }
 
-// CheckWithRetry performs a health check with exponential backoff retries.
-// This is used during initial deployment when containers may take time to start.
-// The onRetry callback is called before each retry attempt (can be nil).
+// CheckWithRetry uses exponential backoff and calls onRetry, if set, before each wait.
 func (c *HTTPChecker) CheckWithRetry(ctx context.Context, target Target, config RetryConfig, onRetry func(attempt int, backoff time.Duration)) Result {
 	var lastResult Result
 	backoff := config.InitialBackoff
@@ -124,7 +117,6 @@ func (c *HTTPChecker) CheckWithRetry(ctx context.Context, target Target, config 
 			case <-time.After(backoff):
 			}
 
-			// Exponential backoff with cap
 			backoff *= 2
 			if backoff > config.MaxBackoff {
 				backoff = config.MaxBackoff
@@ -137,7 +129,6 @@ func (c *HTTPChecker) CheckWithRetry(ctx context.Context, target Target, config 
 		}
 	}
 
-	// All retries exhausted
 	if lastResult.Err != nil {
 		lastResult.Err = fmt.Errorf("health check failed after %d attempts: %w", config.MaxRetries+1, lastResult.Err)
 	} else {
@@ -146,8 +137,7 @@ func (c *HTTPChecker) CheckWithRetry(ctx context.Context, target Target, config 
 	return lastResult
 }
 
-// CheckAll performs health checks on all targets concurrently.
-// It limits concurrency to maxConcurrent to avoid overwhelming the system.
+// CheckAll checks targets in parallel with at most maxConcurrent checks in flight.
 func (c *HTTPChecker) CheckAll(ctx context.Context, targets []Target, maxConcurrent int) []Result {
 	if len(targets) == 0 {
 		return nil

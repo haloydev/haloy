@@ -121,8 +121,8 @@ func TestMergeToTarget(t *testing.T) {
 			expectedName:   "test-target",
 			expectedServer: "default.haloy.dev",
 			expectedImage: config.Image{
-				Repository: "nginx", // Base repository
-				Tag:        "1.20",  // Base tag
+				Repository: "nginx",
+				Tag:        "1.20",
 				History: &config.ImageHistory{
 					Strategy: config.HistoryStrategyRegistry,
 					Count:    &defaultCount,
@@ -147,8 +147,8 @@ func TestMergeToTarget(t *testing.T) {
 			expectedName:   "test-target",
 			expectedServer: "default.haloy.dev",
 			expectedImage: config.Image{
-				Repository: "nginx", // Base repository
-				Tag:        "1.20",  // Base tag
+				Repository: "nginx",
+				Tag:        "1.20",
 				RegistryAuth: &config.RegistryAuth{
 					Server:   "private.registry.com",
 					Username: config.ValueSource{Value: "user"},
@@ -242,7 +242,7 @@ func TestMergeToTarget(t *testing.T) {
 						Tag:        "base-tag",
 					},
 					Server: "default.haloy.dev",
-					Env: []config.EnvVar{ // Base Env (ORDER: A, B)
+					Env: []config.EnvVar{
 						{Name: "VAR_A", Value: "base-value-A"},
 						{Name: "VAR_B", Value: "base-value-B"},
 					},
@@ -250,9 +250,9 @@ func TestMergeToTarget(t *testing.T) {
 			},
 			targetConfig: config.TargetConfig{
 				Server: "override.haloy.dev",
-				Env: []config.EnvVar{ // Target Env (ORDER: C, A)
-					{Name: "VAR_C", Value: "target-value-C"}, // New
-					{Name: "VAR_A", Value: "target-value-A"}, // Override
+				Env: []config.EnvVar{
+					{Name: "VAR_C", Value: "target-value-C"},
+					{Name: "VAR_A", Value: "target-value-A"},
 				},
 			},
 			targetName:     "test-target",
@@ -262,10 +262,10 @@ func TestMergeToTarget(t *testing.T) {
 				Repository: "base-repo",
 				Tag:        "base-tag",
 			},
-			expectedEnv: []config.EnvVar{ // Expected Final Env (ORDER: A, B, C)
-				{Name: "VAR_A", Value: "target-value-A"}, // Overridden, kept base position (1st)
-				{Name: "VAR_B", Value: "base-value-B"},   // Inherited, kept base position (2nd)
-				{Name: "VAR_C", Value: "target-value-C"}, // New, appended last (preserved target's internal order relative to other new items)
+			expectedEnv: []config.EnvVar{
+				{Name: "VAR_A", Value: "target-value-A"},
+				{Name: "VAR_B", Value: "base-value-B"},
+				{Name: "VAR_C", Value: "target-value-C"},
 			},
 		},
 		{
@@ -298,10 +298,10 @@ func TestMergeToTarget(t *testing.T) {
 				Tag:        "base-tag",
 			},
 			expectedEnv: []config.EnvVar{
-				{Name: "VAR_A", Value: "base-value-A"},   // From base
-				{Name: "VAR_C", Value: "target-value-C"}, // New, in target order
-				{Name: "VAR_B", Value: "target-value-B"}, // New, in target order
-				{Name: "VAR_D", Value: "target-value-D"}, // New, in target order
+				{Name: "VAR_A", Value: "base-value-A"},
+				{Name: "VAR_C", Value: "target-value-C"},
+				{Name: "VAR_B", Value: "target-value-B"},
+				{Name: "VAR_D", Value: "target-value-D"},
 			},
 		},
 		{
@@ -596,7 +596,6 @@ func TestMergeToTarget(t *testing.T) {
 				}
 			}
 
-			// Test that normalization was applied
 			if result.HealthCheckPath == "" {
 				t.Errorf("MergeToTarget() HealthCheckPath should be normalized to default value")
 			}
@@ -663,15 +662,15 @@ func TestMergeImage(t *testing.T) {
 			name: "target image merges with base",
 			targetConfig: config.TargetConfig{
 				Image: &config.Image{
-					Tag:        "1.21", // Only override tag
+					Tag:        "1.21",
 					PullPolicy: config.PullPolicyIfMissing,
 				},
 			},
 			images:    images,
 			baseImage: baseImage,
 			expected: &config.Image{
-				Repository: "nginx", // From base
-				Tag:        "1.21",  // Overridden
+				Repository: "nginx",
+				Tag:        "1.21",
 				PullPolicy: config.PullPolicyIfMissing,
 				History: &config.ImageHistory{
 					Strategy: config.HistoryStrategyLocal,
@@ -933,8 +932,8 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 				},
 			},
 			expectedBuildArgs: []config.BuildArg{
-				{Name: "NODE_ENV", Value: "development"},            // Explicit takes precedence
-				{Name: "API_URL", Value: "https://api.example.com"}, // Added from env
+				{Name: "NODE_ENV", Value: "development"},
+				{Name: "API_URL", Value: "https://api.example.com"},
 			},
 		},
 		{
@@ -988,7 +987,7 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 				Image: &config.Image{
 					Repository:  "myapp",
 					Build:       new(true),
-					BuildConfig: nil, // No build config initially
+					BuildConfig: nil,
 				},
 				Env: []config.EnvVar{
 					{Name: "NODE_ENV", Value: "production", BuildArg: true},
@@ -1008,7 +1007,6 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 				t.Fatalf("expandBuildArgsFromEnv() unexpected error = %v", err)
 			}
 
-			// Check build args
 			var actualArgs []config.BuildArg
 			if tc.Image != nil && tc.Image.BuildConfig != nil {
 				actualArgs = tc.Image.BuildConfig.Args
@@ -1043,7 +1041,6 @@ func TestExpandBuildArgsFromEnv(t *testing.T) {
 }
 
 func TestMergeToTargetWithBuildArgExpansion(t *testing.T) {
-	// Integration test to ensure build arg expansion happens during MergeToTarget
 	deployConfig := config.DeployConfig{
 		Name: "myapp",
 		Image: &config.Image{
@@ -1062,7 +1059,6 @@ func TestMergeToTargetWithBuildArgExpansion(t *testing.T) {
 		t.Fatalf("MergeToTarget() unexpected error = %v", err)
 	}
 
-	// Verify build arg was expanded
 	if result.Image.BuildConfig == nil {
 		t.Fatal("MergeToTarget() expected BuildConfig to be created")
 	}
@@ -1079,7 +1075,6 @@ func TestMergeToTargetWithBuildArgExpansion(t *testing.T) {
 		t.Errorf("MergeToTarget() expected build arg value 'shared-value', got '%s'", result.Image.BuildConfig.Args[0].ValueSource.Value)
 	}
 
-	// Verify env vars are still present
 	if len(result.Env) != 2 {
 		t.Errorf("MergeToTarget() expected 2 env vars, got %d", len(result.Env))
 	}

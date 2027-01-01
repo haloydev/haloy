@@ -25,8 +25,8 @@ var ErrDigestMismatch = errors.New("layer digest mismatch")
 
 var digestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
-// ValidateDigest checks that a digest is a well-formed sha256 content digest.
-// The hex part is used as a filesystem path segment, so anything else must be rejected.
+// ValidateDigest checks the SHA-256 digest format before the hex portion becomes a
+// path component.
 func ValidateDigest(digest string) error {
 	if !digestPattern.MatchString(digest) {
 		return fmt.Errorf("invalid digest %q: expected sha256:<64 lowercase hex chars>", digest)
@@ -39,18 +39,16 @@ const (
 	layerTempFileGlob = "layer-*.tar.tmp"
 )
 
-// storeMu keeps pruning from deleting a layer while a request checks or stores
-// it. It is package-level because each request creates its own LayerStore for the
-// same directory. Never hold it while receiving or copying layer content.
+// storeMu coordinates pruning across per-request stores sharing one directory. Holding
+// it during transfers would block unrelated layer operations.
 var storeMu sync.Mutex
 
-// LayerStore manages content-addressable layer storage on the filesystem
+// LayerStore manages content-addressed layers on disk.
 type LayerStore struct {
 	basePath string
 	db       *storage.DB
 }
 
-// New creates a new LayerStore
 func New(db *storage.DB) (*LayerStore, error) {
 	dataDir, err := config.DataDir()
 	if err != nil {
@@ -68,10 +66,8 @@ func New(db *storage.DB) (*LayerStore, error) {
 	}, nil
 }
 
-// HasLayers checks multiple digests and returns which exist and which are missing.
-// A layer whose file is gone or has the wrong size counts as missing, so clients
-// upload it again and replace the damaged copy. Existing layers are marked as
-// used, which keeps them from being pruned before the image is assembled.
+// HasLayers marks intact layers as used to defer pruning and reports absent or
+// incorrectly sized layers as missing.
 func (s *LayerStore) HasLayers(digests []string) (missing, exists []string, err error) {
 	storeMu.Lock()
 	defer storeMu.Unlock()
@@ -101,8 +97,6 @@ func (s *LayerStore) HasLayers(digests []string) (missing, exists []string, err 
 	return missing, exists, nil
 }
 
-// layerFileIntact reports whether the stored file for digest is a regular file
-// of the recorded size. It does not read the content.
 func layerFileIntact(root *os.Root, digest string, size int64) bool {
 	info, err := root.Stat(filepath.Join(strings.TrimPrefix(digest, "sha256:"), layerFileName))
 	return err == nil && info.Mode().IsRegular() && info.Size() == size
@@ -118,8 +112,7 @@ func syncDir(root *os.Root, name string) error {
 	return dir.Sync()
 }
 
-// StoreLayer saves a layer from a reader and verifies its digest
-// The digest should be in the format "sha256:hexstring"
+// StoreLayer verifies the supplied SHA-256 digest before publishing the layer.
 func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) {
 	if err := ValidateDigest(digest); err != nil {
 		return 0, err
@@ -142,7 +135,7 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 	}
 	defer func() {
 		tempFile.Close()
-		root.Remove(tempRel) // Clean up temp file if we fail
+		root.Remove(tempRel)
 	}()
 
 	hasher := sha256.New()
@@ -158,8 +151,8 @@ func (s *LayerStore) StoreLayer(digest string, reader io.Reader) (int64, error) 
 		return 0, fmt.Errorf("%w: expected %s, got %s", ErrDigestMismatch, expectedHash, actualHash)
 	}
 
-	// The layer must be on disk before the database says it exists. Otherwise a
-	// power loss can leave a record pointing at an empty or partial file.
+	// Syncing the layer before recording it prevents a power loss from leaving a
+	// record for a partial file.
 	if err := tempFile.Sync(); err != nil {
 		return 0, fmt.Errorf("failed to sync layer: %w", err)
 	}
@@ -210,7 +203,6 @@ func createLayerTempFile(root *os.Root, dir, name string) (*os.File, error) {
 	return file, nil
 }
 
-// GetLayerPath returns the filesystem path for a layer
 func (s *LayerStore) GetLayerPath(digest string) (string, error) {
 	if err := ValidateDigest(digest); err != nil {
 		return "", err
@@ -276,13 +268,13 @@ func (s *LayerStore) deleteLayerIfUnused(digest string, cutoff time.Time) (bool,
 		return false, nil
 	}
 
-	// Remove the file first: if either step fails, the remaining record lets the
-	// next prune retry, and HasLayers reports the layer as missing meanwhile.
+	// Deleting the file first leaves a record for the next prune to retry on failure.
+	// HasLayers treats the missing file as a cache miss.
 	hash := strings.TrimPrefix(digest, "sha256:")
 	if err := root.Remove(filepath.Join(hash, layerFileName)); err != nil && !os.IsNotExist(err) {
 		return false, fmt.Errorf("failed to remove layer file: %w", err)
 	}
-	// Fails if another upload of this layer has a temporary file here; keep it.
+	// A concurrent upload's temporary file can keep the directory in use.
 	_ = root.Remove(hash)
 
 	if err := s.db.DeleteLayer(digest); err != nil {

@@ -138,7 +138,7 @@ func TestCheckProxyConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// Short base dir: the unix socket path must stay under ~104 bytes.
+			// Unix socket paths have a platform-specific length limit.
 			dataDir, err := os.MkdirTemp("", "haloy-v")
 			if err != nil {
 				t.Fatal(err)

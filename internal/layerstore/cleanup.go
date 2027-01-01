@@ -11,10 +11,9 @@ import (
 	"github.com/haloydev/haloy/internal/constants"
 )
 
-// RemoveLeftoverTempFiles deletes temporary upload and image files that remain
-// when haloyd is stopped mid-request. It must only run while no requests are
-// served, since it cannot tell leftovers from files in use. It returns the
-// number of files and bytes removed, also when some removals fail.
+// RemoveLeftoverTempFiles removes interrupted uploads before serving requests. Active
+// uploads are indistinguishable from leftovers. Counts include successful removals
+// even on partial failure.
 func RemoveLeftoverTempFiles() (count int, bytes int64, err error) {
 	dataDir, err := config.DataDir()
 	if err != nil {

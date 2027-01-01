@@ -10,9 +10,7 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// EnsureVolumes creates named volumes with labels if they don't exist.
-// It parses volume specifications from the config (e.g., "postgres-data:/var/lib/postgresql")
-// and creates the named volumes with the app label for later cleanup.
+// EnsureVolumes creates missing named volumes with an app label for cleanup.
 func EnsureVolumes(ctx context.Context, cli *client.Client, logger *slog.Logger, appName string, volumes []string) error {
 	for _, volSpec := range volumes {
 		parsed, err := config.ParseVolumeSpec(volSpec)
@@ -21,16 +19,13 @@ func EnsureVolumes(ctx context.Context, cli *client.Client, logger *slog.Logger,
 		}
 
 		if !parsed.IsNamedVolume() {
-			// Not a named volume (likely a bind mount), skip
 			continue
 		}
 
 		volumeName := parsed.Source
 
-		// Check if volume already exists
 		_, err = cli.VolumeInspect(ctx, volumeName, client.VolumeInspectOptions{})
 		if err == nil {
-			// Volume exists, skip creation
 			logger.Debug("Volume already exists", "volume", volumeName)
 			continue
 		}
@@ -39,7 +34,6 @@ func EnsureVolumes(ctx context.Context, cli *client.Client, logger *slog.Logger,
 			return fmt.Errorf("failed to inspect volume %s: %w", volumeName, err)
 		}
 
-		// Create volume with labels
 		_, err = cli.VolumeCreate(ctx, client.VolumeCreateOptions{
 			Name: volumeName,
 			Labels: map[string]string{
@@ -69,7 +63,6 @@ func RemoveVolumes(ctx context.Context, cli *client.Client, logger *slog.Logger,
 	for _, vol := range volumeList.Items {
 		_, err := cli.VolumeRemove(ctx, vol.Name, client.VolumeRemoveOptions{Force: true})
 		if err != nil {
-			// If already removed, that's fine
 			if errdefs.IsNotFound(err) {
 				continue
 			}

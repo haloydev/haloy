@@ -50,16 +50,15 @@ type HealthyContainer struct {
 type FailedContainer struct {
 	ContainerID string
 	Labels      *config.ContainerLabels // May be nil if label parsing failed
-	Reason      string                  // Human-readable failure reason
-	Err         error                   // Underlying error
+	Reason      string
+	Err         error
 }
 
 type DeploymentManager struct {
-	cli *client.Client
-	// deployments is a map of appName to Deployment, key is the app name.
+	cli         *client.Client
 	deployments map[string]Deployment
-	// failedDeployments tracks apps that were previously deployed but lost all healthy containers.
-	// This allows the proxy to keep routes for these apps (returning 502 instead of 404).
+	// failedDeployments retains routes for apps that lost all healthy containers so
+	// the proxy returns 502 instead of 404.
 	failedDeployments map[string]Deployment
 	deploymentsMutex  sync.RWMutex
 	haloydConfig      *config.HaloydConfig
@@ -74,8 +73,8 @@ func NewDeploymentManager(cli *client.Client, haloydConfig *config.HaloydConfig)
 	}
 }
 
-// DiscoverContainers finds all containers with haloy labels and validates their basic configuration.
-// It returns containers that are eligible for health checking, and containers that failed validation.
+// DiscoverContainers separates Haloy containers eligible for health checks from those
+// with invalid configuration.
 func (dm *DeploymentManager) DiscoverContainers(ctx context.Context, logger *slog.Logger) (discovered []DiscoveredContainer, failed []FailedContainer, err error) {
 	containers, err := docker.GetAppContainers(ctx, dm.cli, false, "")
 	if err != nil {
@@ -107,7 +106,6 @@ func (dm *DeploymentManager) DiscoverContainers(ctx context.Context, logger *slo
 			continue
 		}
 
-		// Check if container is on the haloy network
 		_, isOnNetwork := containerInfo.NetworkSettings.Networks[constants.DockerNetwork]
 		if !isOnNetwork {
 			logger.Debug("Container not on haloy network, skipping",
@@ -116,8 +114,7 @@ func (dm *DeploymentManager) DiscoverContainers(ctx context.Context, logger *slo
 			continue
 		}
 
-		// Check domains are configured. A container without domains gets no
-		// route, so its HTTP port is never used and needs no validation.
+		// Containers without domains have no HTTP route to validate.
 		if len(labels.Domains) == 0 {
 			logger.Debug("Container has no domains configured, skipping",
 				"container_id", helpers.SafeIDPrefix(containerInfo.ID),
@@ -125,7 +122,6 @@ func (dm *DeploymentManager) DiscoverContainers(ctx context.Context, logger *slo
 			continue
 		}
 
-		// Validate port configuration
 		labelPortString := labels.Port.String()
 		if !validateContainerPort(containerInfo.Config.ExposedPorts, containerInfo.HostConfig.PortBindings, labelPortString) {
 			exposedPortsStr := exposedPortsAsString(declaredExposedPorts(containerInfo.Config.ExposedPorts, containerInfo.HostConfig.PortBindings))
@@ -138,7 +134,6 @@ func (dm *DeploymentManager) DiscoverContainers(ctx context.Context, logger *slo
 			continue
 		}
 
-		// Determine port
 		var port string
 		if labels.Port != "" {
 			port = labels.Port.String()
@@ -157,8 +152,8 @@ func (dm *DeploymentManager) DiscoverContainers(ctx context.Context, logger *slo
 	return discovered, failed, nil
 }
 
-// HealthCheckContainers performs health checks on all discovered containers.
-// Returns healthy containers (with IPs) and failed containers with detailed error information.
+// HealthCheckContainers returns healthy containers with their IPs and failures with
+// diagnostics.
 func (dm *DeploymentManager) HealthCheckContainers(ctx context.Context, logger *slog.Logger, discovered []DiscoveredContainer) (healthy []HealthyContainer, failed []FailedContainer) {
 	for _, container := range discovered {
 		result := docker.HealthCheckContainer(ctx, dm.cli, logger, container.ContainerID, container.ContainerInfo)
@@ -187,8 +182,8 @@ func (dm *DeploymentManager) HealthCheckContainers(ctx context.Context, logger *
 	return healthy, failed
 }
 
-// UpdateDeployments builds the deployment map from healthy containers and compares with previous state.
-// Returns whether the deployment state has changed.
+// UpdateDeployments rebuilds the deployment map from healthy containers and reports
+// whether it changed.
 func (dm *DeploymentManager) UpdateDeployments(healthy []HealthyContainer) (hasChanged bool) {
 	newDeployments := make(map[string]Deployment)
 
@@ -200,12 +195,10 @@ func (dm *DeploymentManager) UpdateDeployments(healthy []HealthyContainer) (hasC
 		}
 
 		if deployment, exists := newDeployments[container.Labels.AppName]; exists {
-			// There is an appName match, check if the deployment ID matches.
 			if deployment.Labels.DeploymentID == container.Labels.DeploymentID {
 				deployment.Instances = append(deployment.Instances, instance)
 				newDeployments[container.Labels.AppName] = deployment
 			} else {
-				// Replace the deployment if the new one has a higher deployment ID
 				if deployment.Labels.DeploymentID < container.Labels.DeploymentID {
 					newDeployments[container.Labels.AppName] = Deployment{
 						Labels:    container.Labels,
@@ -255,8 +248,8 @@ func (dm *DeploymentManager) updateFailedDeployments(compareResult compareResult
 		if !deploymentOverlapsDomains(deployment, activeDomains) {
 			continue
 		}
-		// A renamed public app may take over a public route. Protected
-		// claims must reach the publisher even if another app is healthy.
+		// A renamed app can inherit a public route. Protected names still participate
+		// in conflict detection when another app is healthy.
 		labels := *deployment.Labels
 		labels.Domains = nil
 		for _, domain := range deployment.Labels.Domains {
@@ -289,7 +282,7 @@ func (dm *DeploymentManager) Deployments() map[string]Deployment {
 	dm.deploymentsMutex.RLock()
 	defer dm.deploymentsMutex.RUnlock()
 
-	// Return a copy to prevent external modification after unlock
+	// Readers can use the copied map after the lock is released.
 	deploymentsCopy := make(map[string]Deployment, len(dm.deployments))
 	maps.Copy(deploymentsCopy, dm.deployments)
 	return deploymentsCopy
@@ -304,8 +297,7 @@ func (dm *DeploymentManager) FailedDeployments() map[string]Deployment {
 	return copy
 }
 
-// GetHealthCheckTargets returns all instances as health check targets.
-// This method is used by the HealthMonitor to know what backends to check.
+// GetHealthCheckTargets returns all deployed instances for monitoring.
 func (dm *DeploymentManager) GetHealthCheckTargets() []healthcheck.Target {
 	dm.deploymentsMutex.RLock()
 	defer dm.deploymentsMutex.RUnlock()
@@ -357,7 +349,6 @@ func (dm *DeploymentManager) GetCertificateDomains() ([]CertificatesDomain, erro
 		}
 	}
 
-	// We'll add the domain set in the haloyd config file if it exists.
 	if domain := dm.haloydConfig.PublicAPIDomain(); domain != "" {
 		apiDomain := CertificatesDomain{
 			Canonical: domain,
@@ -374,11 +365,6 @@ type compareResult struct {
 	AddedDeployments   map[string]Deployment
 }
 
-// compareDeployments analyzes differences between the previous and current deployment states.
-// It identifies three types of changes:
-// 1. Updated deployments - same app name but different deployment ID or instance configuration
-// 2. Removed deployments - deployments that existed before but are no longer present
-// 3. Added deployments - new deployments that didn't exist in the previous state
 func compareDeployments(oldDeployments, newDeployments map[string]Deployment) compareResult {
 	updatedDeployments := make(map[string]Deployment)
 	removedDeployments := make(map[string]Deployment)
@@ -449,16 +435,13 @@ func declaredExposedPorts(exposedPorts network.PortSet, portBindings network.Por
 	return declared
 }
 
-// validateContainerPort checks if the port specified in labels matches any exposed port on the container.
-// Ports exposed only because they were published via portBindings are ignored unless one of them is the
-// configured TCP HTTP port itself.
+// validateContainerPort ignores ports exposed by publishing alone unless they
+// match the configured HTTP port over TCP.
 func validateContainerPort(exposedPorts network.PortSet, portBindings network.PortMap, labelPort string) bool {
 	if labelPort == "" {
 		labelPort = constants.DefaultContainerPort
 	}
 
-	// If the configured HTTP port itself is exposed on TCP (even if it is also
-	// published in portBindings), accept it.
 	for exposedPort := range exposedPorts {
 		if exposedPort.Port() == labelPort && exposedPort.Proto() == "tcp" {
 			return true
@@ -467,13 +450,11 @@ func validateContainerPort(exposedPorts network.PortSet, portBindings network.Po
 
 	declared := declaredExposedPorts(exposedPorts, portBindings)
 
-	// If no non-published ports are exposed, we cannot validate but assume it's valid
-	// The health check will catch actual connectivity issues
+	// Without declared ports the health check is the only connectivity test.
 	if len(declared) == 0 {
 		return true
 	}
 
-	// Check if the label port exists in the remaining declared exposed ports
 	for exposedPort := range declared {
 		if exposedPort.Port() == labelPort {
 			return true
@@ -483,7 +464,6 @@ func validateContainerPort(exposedPorts network.PortSet, portBindings network.Po
 	return false
 }
 
-// exposedPortsAsString returns a string representation of exposed ports for logging
 func exposedPortsAsString(exposedPorts network.PortSet) string {
 	if len(exposedPorts) == 0 {
 		return "none"

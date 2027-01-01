@@ -32,26 +32,22 @@ type HaloydAPIConfig struct {
 	AllowHostNetworkPortOverride bool   `json:"allowHostNetworkPortOverride,omitempty" yaml:"allow_host_network_port_override,omitempty" toml:"allow_host_network_port_override,omitempty"`
 }
 
-// HealthMonitorConfig holds configuration for continuous health monitoring.
 type HealthMonitorConfig struct {
-	Enabled  *bool  `json:"enabled" yaml:"enabled" toml:"enabled"`    // nil means enabled (default)
-	Interval string `json:"interval" yaml:"interval" toml:"interval"` // e.g., "15s"
-	Fall     int    `json:"fall" yaml:"fall" toml:"fall"`             // Mark unhealthy after N failures
-	Rise     int    `json:"rise" yaml:"rise" toml:"rise"`             // Mark healthy after N successes
-	Timeout  string `json:"timeout" yaml:"timeout" toml:"timeout"`    // Per-check timeout, e.g., "5s"
+	Enabled  *bool  `json:"enabled" yaml:"enabled" toml:"enabled"` // nil means enabled (default)
+	Interval string `json:"interval" yaml:"interval" toml:"interval"`
+	Fall     int    `json:"fall" yaml:"fall" toml:"fall"` // consecutive failures before marking unhealthy
+	Rise     int    `json:"rise" yaml:"rise" toml:"rise"` // consecutive successes before marking healthy
+	Timeout  string `json:"timeout" yaml:"timeout" toml:"timeout"`
 }
 
-// IsEnabled returns whether health monitoring is enabled.
-// Defaults to true if not explicitly set.
 func (c *HealthMonitorConfig) IsEnabled() bool {
 	if c.Enabled == nil {
-		return true // Enabled by default
+		return true
 	}
 	return *c.Enabled
 }
 
-// GetInterval parses the interval string and returns the duration.
-// Returns the default of 15s if not set or invalid.
+// GetInterval defaults to 15s for missing or invalid durations.
 func (c *HealthMonitorConfig) GetInterval() time.Duration {
 	if c.Interval == "" {
 		return 15 * time.Second
@@ -63,8 +59,7 @@ func (c *HealthMonitorConfig) GetInterval() time.Duration {
 	return d
 }
 
-// GetTimeout parses the timeout string and returns the duration.
-// Returns the default of 5s if not set or invalid.
+// GetTimeout defaults to 5s for missing or invalid durations.
 func (c *HealthMonitorConfig) GetTimeout() time.Duration {
 	if c.Timeout == "" {
 		return 5 * time.Second

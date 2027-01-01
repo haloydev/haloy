@@ -18,7 +18,7 @@ set -e
 #
 #   curl -fsSL https://sh.haloy.dev/upgrade-server.sh | sh -s -- --component=proxy
 #   curl -fsSL https://sh.haloy.dev/upgrade-server.sh | COMPONENT=proxy sh
-#       Upgrade haloy-proxy only (brief restart). Never downgrade.
+#       Upgrade haloy-proxy only (brief restart). Newer versions stay in place.
 
 GITHUB_REPO="${GITHUB_REPO:-haloydev/haloy}"
 SERVICE_NAME="${HALOYD_SERVICE_NAME:-haloyd}"
@@ -102,7 +102,6 @@ detect_init_system() {
     fi
 }
 
-# All service helpers take the service name as $1.
 service_stop() {
     case "$INIT_SYSTEM" in
         systemd) systemctl stop "$1" ;;
@@ -178,7 +177,7 @@ file_mode() {
 }
 
 fetch_release_tag() {
-    # The releases array can be a single line. Match the first tag only.
+    # Several release tags can appear on the same line.
     curl -fsSL -H "Accept: application/json" "$1" 2>/dev/null |
         awk 'match($0, /"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"/) {
             tag = substr($0, RSTART, RLENGTH)
@@ -206,8 +205,7 @@ set_bind_capability() {
 }
 
 # download_and_verify BINARY_BASENAME MODE
-# Check the exact asset against the release manifest before executing it.
-# Cache the manifest in the private lock directory for two-binary upgrades.
+# Both binaries share a release manifest cached in the private lock directory.
 download_and_verify() {
     dv_name="$1"
     dv_mode="$2"
@@ -253,9 +251,7 @@ download_and_verify() {
 }
 
 # json_integer JSON FIELD
-# Extracts a non-negative integer from the small, single-line metadata payloads
-# emitted by the version commands. Keeping this parser local avoids requiring
-# jq on production servers.
+# The version commands emit single-line JSON with nonnegative integer metadata.
 json_integer() {
     echo "$1" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p"
 }
@@ -264,8 +260,7 @@ json_integer() {
 # Sets REQUIRED_PROXY_GENERATION and REQUIRED_PROXY_SCHEMA_VERSION.
 read_haloyd_requirements() {
     if ! rh_output=$("$1" version --json 2>&1); then
-        # The first split release predates --json. Only accept that specific
-        # error from an installed server during a proxy-only upgrade.
+        # The first split release reports an unknown flag for --json.
         case "${2:-}:$rh_output" in
             allow-legacy:*"unknown flag: --json"*)
                 REQUIRED_PROXY_GENERATION=1
@@ -283,9 +278,7 @@ read_haloyd_requirements() {
 }
 
 # read_proxy_metadata BINARY_PATH
-# Sets PROXY_META_GENERATION and PROXY_META_SCHEMA_VERSION. Proxy builds from
-# before structured metadata are the generation-1/schema-1 compatibility
-# baseline introduced by the initial split release.
+# Proxies without structured metadata use generation 1 and schema 1.
 read_proxy_metadata() {
     rp_output=$("$1" version --json 2>/dev/null) || error_exit "Failed to read proxy version from $1."
     case "$rp_output" in
@@ -313,7 +306,7 @@ check_proxy_requirements() {
     fi
 }
 
-# Check the actual process, including when the binary on disk is unchanged.
+# An unchanged binary on disk does not guarantee the running proxy is ready.
 # The proxy opens its control socket after binding ports 80 and 443.
 verify_proxy() {
     service_is_active "$PROXY_SERVICE_NAME" ||
@@ -431,8 +424,6 @@ EOF
     chmod +x "$INIT_D_DIR/haloy-proxy"
 }
 
-# Migrated installs get the same haloyd init script as fresh installs
-# (ordered after haloy-proxy; no bind capability needed anymore).
 write_haloyd_openrc_script() {
     cat > "$INIT_D_DIR/haloyd" << EOF
 #!/sbin/openrc-run
@@ -488,8 +479,6 @@ EOF
     append_sysvinit_runtime "$INIT_D_DIR/haloy-proxy"
 }
 
-# Migrated installs get the same haloyd init script as fresh installs
-# (ordered after haloy-proxy; no bind capability needed anymore).
 write_haloyd_sysvinit_script() {
     cat > "$INIT_D_DIR/haloyd" << EOF
 #!/bin/sh
@@ -527,8 +516,7 @@ sysvinit_launch() {
 EOF
 }
 
-# Preserve local edits on already split SysVinit installs. Only replace the
-# exact launch line emitted by the old installer, before restarting a daemon.
+# Matching the old launch line exactly preserves local SysVinit edits.
 repair_sysvinit_launch() {
     # shellcheck disable=SC2016 # Match literal variables in the old init script.
     legacy='    su -s /bin/sh -c "nohup $DAEMON $DAEMON_ARGS >> $LOGFILE 2>&1 & echo \$! > $PIDFILE" "$USER"'
@@ -546,8 +534,7 @@ repair_sysvinit_launch() {
     BACKUP_TMP=""
 }
 
-# Shared start/stop/status body of the SysVinit scripts. Quoted heredoc so
-# nothing expands at install time.
+# Quoting the shared SysVinit body defers variable expansion until service startup.
 append_sysvinit_runtime() {
     {
         cat << 'EOF'
@@ -596,8 +583,8 @@ EOF
     chmod +x "$1"
 }
 
-# Publish a backup only after the entire copy has succeeded. Back up before
-# stopping the service so a full disk never forces downtime.
+# Completing the backup before shutdown keeps the service running on a full disk.
+# The final rename exposes only complete backups.
 backup_file() {
     if [ -e "$1.backup" ]; then
         error_exit "Backup file already exists: $1.backup. Check the previous upgrade before retrying."
@@ -669,7 +656,7 @@ rollback() {
     echo "Upgrade failed, attempting rollback..."
 
     if [ "$PROXY_STARTED" = "true" ]; then
-        # Old haloyd binds 80/443 itself; the proxy must release them first.
+        # The pre-split daemon needs ports 80 and 443 back from the proxy.
         service_stop "$PROXY_SERVICE_NAME" 2>/dev/null || warn "Failed to stop $PROXY_SERVICE_NAME during rollback"
         service_disable "$PROXY_SERVICE_NAME"
     fi
@@ -695,7 +682,6 @@ rollback() {
         fi
         service_restart "$TARGET_SERVICE" || warn "Failed to restart service during rollback"
     else
-        # The original binary is still in place.
         rm -f "$BACKUP_FILE"
     fi
 
@@ -761,7 +747,6 @@ upgrade_proxy_binary() {
 }
 
 cleanup() {
-    # Roll back on explicit errors, set -e failures and handled signals.
     trap - EXIT
     trap '' HUP INT TERM
     set +e
@@ -837,7 +822,6 @@ fi
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-# Pre-split installs have no haloy-proxy: migrate by installing it first.
 MODE="$COMPONENT"
 if [ ! -f "$PROXY_PATH" ]; then
     MODE="migrate"
@@ -898,7 +882,6 @@ if [ "$MODE" = "migrate" ]; then
     echo "haloy-proxy is not installed yet: migrating to the split proxy setup."
     echo "Ports 80/443 move from haloyd to haloy-proxy. Expect a few seconds of downtime."
 
-    # Validate both downloads and back up haloyd before changing the install.
     PROXY_TMP=$(download_and_verify haloy-proxy "$CURRENT_MODE")
     read_proxy_metadata "$PROXY_TMP"
     check_proxy_requirements
@@ -909,7 +892,7 @@ if [ "$MODE" = "migrate" ]; then
     set_bind_capability "$PROXY_PATH" || error_exit "Failed to grant bind capability to haloy-proxy."
     install_proxy_service
 
-    # Minimize the interval between releasing and rebinding ports 80/443.
+    # The server is offline between releasing and rebinding ports 80 and 443.
     echo "Stopping haloyd service..."
     stop_target
     echo "Starting haloy-proxy service..."

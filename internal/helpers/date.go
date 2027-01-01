@@ -7,7 +7,7 @@ import (
 	"github.com/oklog/ulid"
 )
 
-// GetTimestampFromDeploymentID extracts time.Time from an ULID
+// GetTimestampFromDeploymentID extracts the timestamp from a ULID.
 func GetTimestampFromDeploymentID(deploymentID string) (time.Time, error) {
 	parsedULID, err := ulid.ParseStrict(deploymentID)
 	if err != nil {
@@ -17,18 +17,15 @@ func GetTimestampFromDeploymentID(deploymentID string) (time.Time, error) {
 	return ulid.Time(parsedULID.Time()), nil
 }
 
-// FormatTime formats a time.Time in a simple, CLI-friendly format
-// similar to Docker and Kubernetes tools (e.g., "2 minutes ago", "3 hours ago", "2 days ago")
+// FormatTime returns a relative time such as "2 minutes ago".
 func FormatTime(t time.Time) string {
 	elapsed := time.Since(t)
 
-	// Handle future dates
 	if elapsed < 0 {
 		elapsed = -elapsed
 		return formatDuration(elapsed) + " from now"
 	}
 
-	// Format like Docker/Kubernetes
 	return formatDuration(elapsed) + " ago"
 }
 
@@ -57,7 +54,7 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%d hours", hours)
 	}
 
-	if d < 30*24*time.Hour { // Less than ~30 days
+	if d < 30*24*time.Hour {
 		days := int(d.Hours() / 24)
 		if days == 1 {
 			return "1 day"
@@ -65,8 +62,8 @@ func formatDuration(d time.Duration) string {
 		return fmt.Sprintf("%d days", days)
 	}
 
-	if d < 365*24*time.Hour { // Less than a year
-		months := int(d.Hours() / (24 * 30)) // Rough approximation
+	if d < 365*24*time.Hour {
+		months := int(d.Hours() / (24 * 30))
 		if months == 1 {
 			return "1 month"
 		}

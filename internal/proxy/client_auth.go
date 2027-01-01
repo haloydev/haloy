@@ -19,7 +19,8 @@ func (p *Proxy) newTLSConfig(roots *x509.CertPool) *tls.Config {
 	} else {
 		cfg.ClientAuth = tls.RequireAndVerifyClientCert
 		cfg.ClientCAs = roots
-		// Never resume a ticket issued under a different SNI or CA policy.
+		// A resumed session could carry authentication from a different SNI or CA
+		// policy.
 		cfg.SessionTicketsDisabled = true
 	}
 	return cfg
@@ -34,8 +35,8 @@ func (p *Proxy) getConfigForClient(hello *tls.ClientHelloInfo) (*tls.Config, err
 	return nil, nil
 }
 
-// A keep-alive connection or HTTP/2 stream can outlive a routing update.
-// Require a verified handshake and recheck the chain against the current CA.
+// A connection can outlive a routing update, so the verified client chain is checked
+// against the current CA on each request.
 func verifyClient(state *tls.ConnectionState, roots *x509.CertPool) bool {
 	if len(state.VerifiedChains) == 0 || len(state.PeerCertificates) == 0 {
 		return false

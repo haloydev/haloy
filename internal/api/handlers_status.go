@@ -58,7 +58,6 @@ func getResponse(containers []container.Summary) (apitypes.AppStatusResponse, er
 		return apitypes.AppStatusResponse{}, fmt.Errorf("no containers provided")
 	}
 
-	// Collect all data by deployment ID in one pass
 	type deploymentData struct {
 		containerIDs []string
 		states       []string
@@ -74,7 +73,6 @@ func getResponse(containers []container.Summary) (apitypes.AppStatusResponse, er
 			return apitypes.AppStatusResponse{}, fmt.Errorf("failed to parse labels for container %s: %w", helpers.SafeIDPrefix(c.ID), err)
 		}
 
-		// Initialize deployment data if not exists
 		if deploymentMap[labels.DeploymentID] == nil {
 			deploymentMap[labels.DeploymentID] = &deploymentData{
 				containerIDs: []string{},
@@ -83,12 +81,10 @@ func getResponse(containers []container.Summary) (apitypes.AppStatusResponse, er
 			}
 		}
 
-		// Add container data to deployment
 		deploymentMap[labels.DeploymentID].containerIDs = append(deploymentMap[labels.DeploymentID].containerIDs, c.ID)
 		deploymentMap[labels.DeploymentID].states = append(deploymentMap[labels.DeploymentID].states, strings.ToLower(string(c.State)))
 		deploymentMap[labels.DeploymentID].domains = append(deploymentMap[labels.DeploymentID].domains, labels.Domains...)
 
-		// Track latest deployment
 		if labels.DeploymentID > latestDeploymentID {
 			latestDeploymentID = labels.DeploymentID
 		}
@@ -98,10 +94,8 @@ func getResponse(containers []container.Summary) (apitypes.AppStatusResponse, er
 		return apitypes.AppStatusResponse{}, fmt.Errorf("no valid containers found")
 	}
 
-	// Get data for latest deployment
 	latestDeployment := deploymentMap[latestDeploymentID]
 
-	// Determine overall state from all containers in latest deployment
 	overallState := determineOverallState(latestDeployment.states)
 
 	return apitypes.AppStatusResponse{
@@ -117,7 +111,6 @@ func determineOverallState(states []string) string {
 		return "unknown"
 	}
 
-	// State priority: restarting > paused > running > exited
 	statePriority := map[string]int{
 		"restarting": 4,
 		"paused":     3,

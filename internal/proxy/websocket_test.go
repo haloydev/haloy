@@ -140,8 +140,7 @@ type webSocketTunnel struct {
 	done    <-chan struct{}
 }
 
-// Send the 101 response but leave it unread so tests can disconnect the
-// backend immediately, before waiting for the handshake at the client.
+// Leaving the 101 unread lets the test disconnect the backend immediately.
 func newWebSocketTunnel(t *testing.T, useTLS bool) webSocketTunnel {
 	t.Helper()
 	listener, err := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -225,8 +224,8 @@ func assertWebSocketHandshake(t *testing.T, conn net.Conn) {
 	}
 }
 
-// A declined upgrade must leave the next request on the same connection
-// subject to host routing and the protected domain's TLS policy.
+// After a declined upgrade, the next request on the connection still goes through host
+// routing and client authentication.
 func TestDeclinedPublicWebSocketUpgrade(t *testing.T) {
 	ca, _ := testClientIdentity(t)
 	const public = "public.example.com"
@@ -361,8 +360,7 @@ func TestShutdown_ForceClosesWebSocketTunnels(t *testing.T) {
 		t.Fatal("Shutdown() did not return after force-closing websocket tunnels")
 	}
 
-	// The tunnel must be closed now: draining the client connection should
-	// end in EOF or a reset, not a read timeout.
+	// A read timeout would mean the tunnel was still open.
 	clientConn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	rest := make([]byte, 256)
 	for {

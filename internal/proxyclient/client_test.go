@@ -14,8 +14,7 @@ import (
 	"github.com/haloydev/haloy/internal/proxywire"
 )
 
-// tempDataDir returns a short-lived data dir outside t.TempDir() because unix
-// socket paths (dataDir/proxy/haloy-proxy.sock) must stay under ~104 bytes.
+// tempDataDir uses a short path to leave room for the Unix socket name.
 func tempDataDir(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "haloy-pc")
@@ -54,7 +53,7 @@ func TestPushWithProxyDownWritesFileAndReturnsUnreachable(t *testing.T) {
 		t.Fatalf("Push() error = %v, want ErrUnreachable", err)
 	}
 
-	// The snapshot file must exist regardless: it is the proxy's boot config.
+	// The snapshot remains the proxy's boot configuration when delivery fails.
 	loaded, err := proxywire.ReadSnapshotFile(filepath.Join(dataDir, constants.ProxyDir, constants.ProxySnapshotFileName))
 	if err != nil {
 		t.Fatalf("snapshot file not written: %v", err)

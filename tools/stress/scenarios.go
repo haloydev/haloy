@@ -28,7 +28,8 @@ func runRamp(ctx context.Context, e *env, o options) error {
 		}
 		request := func(w, _ int) error { return get(ctx, clients[w%len(clients)], "/") }
 
-		// Open the connections first so handshakes don't skew the first step.
+		// Completing handshakes before measurement keeps their cost out of the first
+		// step.
 		if err := each(o.conns, o.conns, func(i int) error { return request(i, i) }); err != nil {
 			return err
 		}
@@ -109,7 +110,6 @@ func runWebSocket(ctx context.Context, e *env, o options) error {
 	fmt.Printf("   opened %d in %s\n", o.sockets, time.Since(start).Round(time.Millisecond))
 	fmt.Printf("   while open   %s\n", e.usage())
 
-	// Every tunnel must still work once all of them are open.
 	if err := each(o.sockets, 64, func(i int) error { return echo(conns[i], conns[i]) }); err != nil {
 		return fmt.Errorf("open socket stopped working: %w", err)
 	}
@@ -124,7 +124,7 @@ func runSlowBackend(ctx context.Context, e *env, o options) error {
 	go func() {
 		done <- each(o.slow, o.slow, func(int) error { return get(ctx, slow, "/slow?d=5s") })
 	}()
-	// Give the handshakes time to finish so the probe sees only the pile-up.
+	// The probe measures accumulated connections after the handshakes finish.
 	if err := sleep(ctx, 1500*time.Millisecond); err != nil {
 		return err
 	}
@@ -169,7 +169,8 @@ func runChurn(ctx context.Context, e *env, o options) error {
 	a, b := e.live[0], e.live[1]
 	c := e.client(false, true)
 	defer c.CloseIdleConnections()
-	// Open the connections first so handshakes don't skew the latencies.
+	// Completing handshakes before measurement keeps their cost out of request
+	// latencies.
 	if err := each(o.conns, o.conns, func(int) error { return get(ctx, c, "/") }); err != nil {
 		return err
 	}

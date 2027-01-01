@@ -84,8 +84,8 @@ func TestClientAuthSnapshotValidation(t *testing.T) {
 	}
 }
 
-// Use real client-authenticated TLS over loopback. The optional peer override
-// simulates the source address of a Cloudflare edge after TLS termination.
+// The optional peer override simulates a Cloudflare edge address after a real TLS
+// handshake over loopback.
 func testOriginProxy(t *testing.T, backend http.HandlerFunc, peer string) (*httptest.Server, func(string, string)) {
 	t.Helper()
 	upstream := httptest.NewTestServer(t, backend)
@@ -204,8 +204,7 @@ func TestClientAuthTLS(t *testing.T) {
 		}
 	}
 
-	// Use the same transport after the 403. A new transport or manually
-	// closing idle connections would mask a stale pooled connection.
+	// A fresh transport after the 403 would hide stale pooled connections.
 	expectFreshConnection := func(tr *http.Transport) {
 		t.Helper()
 		var fresh atomic.Bool
@@ -252,7 +251,6 @@ func TestClientAuthTLS(t *testing.T) {
 		originRequest(t, server, auth, host, nil, 403)
 		current.Store(&other)
 		expectFreshConnection(auth)
-		// The certificate used before rotation must fail a new handshake.
 		removed := originTransport(t, host, client)
 		removed.ForceAttemptHTTP2 = h2
 		originRequest(t, server, removed, host, nil, 0)

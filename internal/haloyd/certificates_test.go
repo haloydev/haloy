@@ -17,8 +17,6 @@ import (
 	"time"
 )
 
-// newTestCertificatesManager creates a manager backed by a temp cert dir. The
-// challenge server binds an ephemeral port so tests can run in parallel.
 func newTestCertificatesManager(t *testing.T) *CertificatesManager {
 	t.Helper()
 
@@ -34,10 +32,7 @@ func newTestCertificatesManager(t *testing.T) *CertificatesManager {
 	return m
 }
 
-// TestCheckRenewalsContinuesPastFailedDomain verifies that one domain failing
-// to obtain a certificate does not abort renewal attempts for the remaining
-// domains, and that all failures are reported. The .invalid TLD is reserved
-// and never resolves, so domain validation fails before any ACME contact.
+// The reserved .invalid TLD fails validation before any ACME request.
 func TestCheckRenewalsContinuesPastFailedDomain(t *testing.T) {
 	m := newTestCertificatesManager(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -61,10 +56,6 @@ func TestCheckRenewalsContinuesPastFailedDomain(t *testing.T) {
 	}
 }
 
-// TestCheckRenewalsKeepsCertOnFailedObtain verifies that when a domain's
-// configuration changes (e.g. new alias) and obtaining the replacement
-// certificate fails, the existing certificate is left on disk so the proxy
-// can keep serving it.
 func TestCheckRenewalsKeepsCertOnFailedObtain(t *testing.T) {
 	m := newTestCertificatesManager(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -87,8 +78,6 @@ func TestCheckRenewalsKeepsCertOnFailedObtain(t *testing.T) {
 	}
 }
 
-// writeCombinedTestCert writes a combined key+certificate PEM file for domain
-// in the layout the certificate manager uses, and returns its path.
 func writeCombinedTestCert(t *testing.T, dir, domain string) string {
 	t.Helper()
 

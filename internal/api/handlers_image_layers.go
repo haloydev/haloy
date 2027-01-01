@@ -13,7 +13,6 @@ import (
 	"github.com/haloydev/haloy/internal/logging"
 )
 
-// handleLayerCheck checks which layers already exist on the server
 func (s *APIServer) handleLayerCheck() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req apitypes.LayerCheckRequest
@@ -58,7 +57,6 @@ func (s *APIServer) handleLayerCheck() http.HandlerFunc {
 	}
 }
 
-// handleLayerUpload receives and stores a single layer blob
 func (s *APIServer) handleLayerUpload() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		digest := r.Header.Get("X-Layer-Digest")
@@ -167,8 +165,7 @@ func (s *APIServer) handleImageAssemble() http.HandlerFunc {
 		}()
 
 		loadErr := docker.LoadImageFromTar(ctx, cli, reader)
-		// Unblock assembly if Docker stopped reading, then report the original
-		// failure from either end of the pipe.
+		// Closing the reader unblocks assembly if Docker stops reading.
 		reader.Close()
 		if err := <-assembled; err != nil && (loadErr == nil || !errors.Is(err, io.ErrClosedPipe)) {
 			writeImageHandlerError(w, "Failed to assemble image", err)

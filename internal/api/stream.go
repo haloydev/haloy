@@ -16,7 +16,6 @@ type sseStreamConfig struct {
 	shouldSkip      func(logging.LogEntry) bool
 }
 
-// streamSSELogs handles the common SSE streaming logic
 func streamSSELogs(w http.ResponseWriter, r *http.Request, config sseStreamConfig) {
 	defer config.cleanup()
 
@@ -26,7 +25,6 @@ func streamSSELogs(w http.ResponseWriter, r *http.Request, config sseStreamConfi
 		return
 	}
 
-	// Send initial keepalive to establish connection
 	if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
 		return
 	}
@@ -61,7 +59,6 @@ func streamSSELogs(w http.ResponseWriter, r *http.Request, config sseStreamConfi
 			}
 			flusher.Flush()
 
-			// Check if we should terminate the stream
 			if config.shouldTerminate != nil && config.shouldTerminate(logEntry) {
 				return
 			}
@@ -69,7 +66,6 @@ func streamSSELogs(w http.ResponseWriter, r *http.Request, config sseStreamConfi
 	}
 }
 
-// writeSSEMessage writes a log entry as Server-Sent Event
 func writeSSEMessage(w http.ResponseWriter, entry logging.LogEntry) error {
 	data, err := json.Marshal(entry)
 	if err != nil {

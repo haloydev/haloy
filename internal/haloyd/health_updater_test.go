@@ -109,7 +109,6 @@ func TestHealthUpdaterKeepsRouteAfterDeploymentRemoved(t *testing.T) {
 
 	deploymentManager.UpdateDeployments(healthy)
 
-	// Container dies: no healthy containers left, deployment gets removed
 	deploymentManager.UpdateDeployments(nil)
 
 	failed := deploymentManager.FailedDeployments()

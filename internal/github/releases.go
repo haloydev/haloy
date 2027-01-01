@@ -15,19 +15,16 @@ type Release struct {
 	TagName string `json:"tag_name"`
 }
 
-// FetchLatestVersion fetches the latest release version from GitHub.
-// It first tries to get the latest stable release, and if none exists,
-// falls back to the most recent release (including prereleases/betas).
+// FetchLatestVersion returns the latest stable release or, if none exists, the most
+// recent prerelease.
 func FetchLatestVersion(ctx context.Context) (string, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 
-	// First, try to get the latest stable release
 	version, err := fetchReleaseVersion(ctx, client, "https://api.github.com/repos/haloydev/haloy/releases/latest")
 	if err == nil && version != "" {
 		return version, nil
 	}
 
-	// If no stable release found (404), try to get the most recent release including prereleases
 	ui.Info("No stable release found, checking for prereleases...")
 	version, err = fetchLatestPrerelease(ctx, client)
 	if err != nil {
@@ -41,7 +38,6 @@ func FetchLatestVersion(ctx context.Context) (string, error) {
 	return version, nil
 }
 
-// fetchReleaseVersion fetches version from a specific GitHub releases endpoint
 func fetchReleaseVersion(ctx context.Context, client *http.Client, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
@@ -55,7 +51,7 @@ func fetchReleaseVersion(ctx context.Context, client *http.Client, url string) (
 	}
 	defer resp.Body.Close()
 
-	// Return empty string for 404 (no stable release exists)
+	// A 404 indicates there is no stable release.
 	if resp.StatusCode == http.StatusNotFound {
 		return "", nil
 	}
@@ -73,7 +69,6 @@ func fetchReleaseVersion(ctx context.Context, client *http.Client, url string) (
 	return release.TagName, nil
 }
 
-// fetchLatestPrerelease fetches the most recent release including prereleases
 func fetchLatestPrerelease(ctx context.Context, client *http.Client) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com/repos/haloydev/haloy/releases", nil)
 	if err != nil {
@@ -101,6 +96,5 @@ func fetchLatestPrerelease(ctx context.Context, client *http.Client) (string, er
 		return "", nil
 	}
 
-	// Return the first (most recent) release
 	return releases[0].TagName, nil
 }

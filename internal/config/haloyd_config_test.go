@@ -78,7 +78,6 @@ func TestHaloydConfig_Validate(t *testing.T) {
 }
 
 func TestLoadHaloydConfig(t *testing.T) {
-	// Create temporary directory for test files
 	tempDir := t.TempDir()
 
 	tests := []struct {
@@ -181,7 +180,6 @@ func TestLoadHaloydConfig(t *testing.T) {
 }
 
 func TestSaveHaloydConfig(t *testing.T) {
-	// Create temporary directory for test files
 	tempDir := t.TempDir()
 
 	tests := []struct {
@@ -225,7 +223,6 @@ func TestSaveHaloydConfig(t *testing.T) {
 					t.Errorf("SaveHaloydConfig() unexpected error = %v", err)
 				}
 
-				// Verify the file was created and can be loaded back
 				loaded, err := LoadHaloydConfig(path)
 				if err != nil {
 					t.Errorf("SaveHaloydConfig() file could not be loaded back: %v", err)
@@ -277,19 +274,16 @@ func TestHealthMonitorConfig_IsEnabled(t *testing.T) {
 
 func TestHealthMonitorConfig_GetMethods(t *testing.T) {
 	t.Run("GetInterval", func(t *testing.T) {
-		// Empty string returns default
 		config := HealthMonitorConfig{Interval: ""}
 		if got := config.GetInterval(); got != 15*time.Second {
 			t.Errorf("GetInterval() = %v, expected %v", got, 15*time.Second)
 		}
 
-		// Valid string returns parsed value
 		config = HealthMonitorConfig{Interval: "30s"}
 		if got := config.GetInterval(); got != 30*time.Second {
 			t.Errorf("GetInterval() = %v, expected %v", got, 30*time.Second)
 		}
 
-		// Invalid string returns default
 		config = HealthMonitorConfig{Interval: "invalid"}
 		if got := config.GetInterval(); got != 15*time.Second {
 			t.Errorf("GetInterval() = %v, expected %v", got, 15*time.Second)
@@ -297,13 +291,11 @@ func TestHealthMonitorConfig_GetMethods(t *testing.T) {
 	})
 
 	t.Run("GetTimeout", func(t *testing.T) {
-		// Empty string returns default
 		config := HealthMonitorConfig{Timeout: ""}
 		if got := config.GetTimeout(); got != 5*time.Second {
 			t.Errorf("GetTimeout() = %v, expected %v", got, 5*time.Second)
 		}
 
-		// Valid string returns parsed value
 		config = HealthMonitorConfig{Timeout: "10s"}
 		if got := config.GetTimeout(); got != 10*time.Second {
 			t.Errorf("GetTimeout() = %v, expected %v", got, 10*time.Second)
@@ -311,19 +303,16 @@ func TestHealthMonitorConfig_GetMethods(t *testing.T) {
 	})
 
 	t.Run("GetFall", func(t *testing.T) {
-		// Zero returns default
 		config := HealthMonitorConfig{Fall: 0}
 		if got := config.GetFall(); got != 3 {
 			t.Errorf("GetFall() = %v, expected %v", got, 3)
 		}
 
-		// Negative returns default
 		config = HealthMonitorConfig{Fall: -1}
 		if got := config.GetFall(); got != 3 {
 			t.Errorf("GetFall() = %v, expected %v", got, 3)
 		}
 
-		// Positive returns value
 		config = HealthMonitorConfig{Fall: 5}
 		if got := config.GetFall(); got != 5 {
 			t.Errorf("GetFall() = %v, expected %v", got, 5)
@@ -331,13 +320,11 @@ func TestHealthMonitorConfig_GetMethods(t *testing.T) {
 	})
 
 	t.Run("GetRise", func(t *testing.T) {
-		// Zero returns default
 		config := HealthMonitorConfig{Rise: 0}
 		if got := config.GetRise(); got != 2 {
 			t.Errorf("GetRise() = %v, expected %v", got, 2)
 		}
 
-		// Positive returns value
 		config = HealthMonitorConfig{Rise: 4}
 		if got := config.GetRise(); got != 4 {
 			t.Errorf("GetRise() = %v, expected %v", got, 4)
@@ -362,7 +349,6 @@ func TestLoadHaloydConfig_HealthMonitor(t *testing.T) {
 			t.Fatalf("LoadHaloydConfig() error = %v", err)
 		}
 
-		// Enabled should be nil (not specified), IsEnabled() should return true
 		if config.HealthMonitor.Enabled != nil {
 			t.Errorf("Expected Enabled to be nil, got %v", *config.HealthMonitor.Enabled)
 		}

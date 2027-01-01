@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Cloudflare's published origin peers. Update from both lists together:
-// https://www.cloudflare.com/ips-v4/ and https://www.cloudflare.com/ips-v6/
+// Cloudflare publishes these networks at https://www.cloudflare.com/ips-v4/ and
+// https://www.cloudflare.com/ips-v6/
 var cloudflareNetworks = []netip.Prefix{
 	netip.MustParsePrefix("173.245.48.0/20"),
 	netip.MustParsePrefix("103.21.244.0/22"),
@@ -57,8 +57,7 @@ func validateCloudflareRequest(r *http.Request) bool {
 	return false
 }
 
-// Also remove underscore variants, which some backends normalize to the
-// same name. Rebuild authoritative forwarding headers after this step.
+// Some backends normalize underscores to hyphens, making both spellings equivalent.
 func stripVisitorHeaders(h http.Header) {
 	for key := range h {
 		name := http.CanonicalHeaderKey(strings.ReplaceAll(key, "_", "-"))

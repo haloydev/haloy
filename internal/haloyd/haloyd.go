@@ -29,11 +29,11 @@ import (
 )
 
 const (
-	maintenanceInterval  = 12 * time.Hour   // Interval for periodic maintenance tasks
-	eventDebounceDelay   = 5 * time.Second  // Delay for debouncing container events
+	maintenanceInterval  = 12 * time.Hour
+	eventDebounceDelay   = 5 * time.Second
 	eventDebounceMaxWait = 30 * time.Second // Max debounce postponement while events keep arriving
-	eventsReconnectDelay = 5 * time.Second  // Delay before re-subscribing to Docker events after a stream error
-	updateTimeout        = 15 * time.Minute // Max time for a single update operation
+	eventsReconnectDelay = 5 * time.Second
+	updateTimeout        = 15 * time.Minute
 	apiShutdownTimeout   = 30 * time.Second
 )
 
@@ -51,7 +51,6 @@ func Run(debug bool) {
 		logLevel = slog.LevelDebug
 	}
 
-	// Allow streaming logs to the API server
 	logBroker := logging.NewLogBroker()
 	logger := logging.NewLogger(logLevel, logBroker)
 
@@ -112,24 +111,18 @@ func Run(debug bool) {
 	}
 	apiServer := api.NewServer(apiToken, db, logBroker, logLevel, tunnelPolicy)
 
-	// Connect to the haloy-proxy data plane. Snapshots are pushed over its
-	// control socket and persisted to disk, so the proxy keeps serving (and
-	// can restart) while haloyd is down or upgrading.
-	// The API server must be fully configured before its listeners start.
+	// API handlers read these dependencies without locking once serving begins.
 	proxyClient := proxyclient.New(dataDir, logger)
 	proxyClient.Start(ctx)
 	apiServer.SetProxyStatusFunc(proxyClient.Status)
 
-	// Get API domain for proxy routing. Without one the proxy must not route any
-	// host to the API over HTTPS: a "localhost" domain here would match remote
-	// requests with a spoofed Host header. The CLI on this server still reaches
-	// the API at http://localhost, which the proxy limits to loopback clients.
+	// Using localhost as a fallback HTTPS domain would expose the API to remote
+	// requests with a spoofed Host header. Local CLI traffic uses loopback-only HTTP.
 	apiDomain := haloydConfig.PublicAPIDomain()
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	// Channel for signaling cert updates needing proxy reload
 	certUpdateSignal := make(chan string, 5)
 
 	deploymentManager := NewDeploymentManager(cli, haloydConfig)
@@ -154,12 +147,11 @@ func Run(debug bool) {
 
 	updater := NewUpdater(updaterConfig)
 
-	// Queue start events before accepting deployments. Proxy readiness and
-	// initial health checks can delay processing their completion signals.
+	// Deployments can start while proxy readiness and initial health checks delay
+	// event processing.
 	eventsChan := make(chan ContainerEvent, 100)
 	errorsChan := make(chan error)
-	// Signals that the event stream was interrupted and re-established, so
-	// events may have been missed and a full resync is needed.
+	// Events missed during a disconnect require a full resync.
 	resyncChan := make(chan struct{}, 1)
 	go listenForDockerEvents(ctx, cli, eventsChan, errorsChan, resyncChan, logger)
 
@@ -198,7 +190,6 @@ func Run(debug bool) {
 		}
 	}()
 
-	// Optionally serve the API on a private address too, such as a VPN address.
 	if addr := haloydConfig.PrivateAPIAddr(); addr != "" {
 		go servePrivateAPI(ctx, apiServer.Serve, addr, privateAPIRetryDelay, logger)
 	}
@@ -211,9 +202,8 @@ func Run(debug bool) {
 			"error", err)
 	}
 
-	// Seed the proxy with a snapshot without app routes before the initial
-	// deployment discovery so the control plane stays reachable even if
-	// discovery or certificate renewal fails.
+	// Publishing API routes first keeps the control plane reachable if discovery or
+	// certificate renewal fails.
 	initialSnapshot, _ := buildSnapshot(nil, nil, apiDomain, nil)
 	if err := proxyClient.Push(ctx, initialSnapshot); err != nil {
 		logger.Warn("Failed to push initial proxy config", "error", err)
@@ -224,7 +214,6 @@ func Run(debug bool) {
 	appDebouncer := newAppDebouncer(eventDebounceDelay, eventDebounceMaxWait, debouncedEventsChan, logger)
 	defer appDebouncer.stop()
 
-	// Run initial update (Docker events will queue in buffered channel)
 	if _, err := updater.Update(ctx, logger, TriggerReasonInitial, nil); err != nil {
 		logger.Error("Initial update failed", "error", err)
 	}
@@ -234,7 +223,6 @@ func Run(debug bool) {
 		logging.AttrHaloydInitComplete, true, // signal that the initialization is complete (haloyd init), used for logs.
 	)
 
-	// Start health monitor (enabled by default)
 	var healthMonitor *healthcheck.HealthMonitor
 	if haloydConfig == nil || haloydConfig.HealthMonitor.IsEnabled() {
 		var healthConfig healthcheck.Config
@@ -258,15 +246,11 @@ func Run(debug bool) {
 	maintenanceTicker := time.NewTicker(maintenanceInterval)
 	defer maintenanceTicker.Stop()
 
-	// Main event loop
 	for {
 		select {
-
-		// All docker events are piped to debouncer
 		case e := <-eventsChan:
 			appDebouncer.captureEvent(e.Labels.AppName, e)
 
-		// Debounced docker events
 		case de := <-debouncedEventsChan:
 			go func() {
 				deploymentLogger := logging.NewDeploymentLogger(de.DeploymentID, logLevel, logBroker)
@@ -283,7 +267,7 @@ func Run(debug bool) {
 				}
 
 				if err := app.Validate(); err != nil {
-					// Signal failure so a CLI streaming this deployment stops waiting.
+					// The CLI waits for a terminal deployment event.
 					logging.LogDeploymentFailed(deploymentLogger, de.DeploymentID, de.AppName,
 						"Deployment failed", fmt.Errorf("app data not valid: %w", err))
 					return
@@ -296,26 +280,19 @@ func Run(debug bool) {
 					return
 				}
 
-				// Start event indicates that this is a new deployment and we'll signal the logger that the deployment is done.
 				if de.CapturedStartEvent {
-					// Check if the triggering app had any failures
 					appFailures := result.GetAppFailures(de.AppName)
 
-					// Check if there are any healthy instances for this app
 					deployments := updater.deploymentManager.Deployments()
 					appDeployment, appHasHealthyInstances := deployments[de.AppName]
 
-					// Determine if the new deployment succeeded:
-					// - If there are no healthy instances at all, the deployment failed
-					// - If there are healthy instances but they're from an OLD deployment (different ID), the new deployment failed
+					// Old instances can mask a failed rollout.
 					newDeploymentSucceeded := appHasHealthyInstances && appDeployment.Labels.DeploymentID == de.DeploymentID
 
 					if len(appFailures) > 0 && !newDeploymentSucceeded {
-						// New deployment failed - clean up failed containers and report deployment failure
 						cleanupCtx, cleanupCancel := context.WithTimeout(ctx, 2*time.Minute)
 						defer cleanupCancel()
 
-						// Extract logs from failed containers before removing them to allow debugging
 						logContainerFailureLogs(cleanupCtx, cli, deploymentLogger, appFailures)
 
 						if _, err := docker.StopContainersByDeploymentID(cleanupCtx, cli, deploymentLogger, de.AppName, de.DeploymentID); err != nil {
@@ -343,7 +320,6 @@ func Run(debug bool) {
 							canonicalDomains = append(canonicalDomains, domain.Canonical)
 						}
 					} else {
-						// Fallback to domains from the event
 						for _, domain := range de.Domains {
 							canonicalDomains = append(canonicalDomains, domain.Canonical)
 						}
@@ -428,16 +404,13 @@ func Run(debug bool) {
 	}
 }
 
-// listenForDockerEvents sets up a listener for Docker events. It keeps
-// re-subscribing until ctx is cancelled: after any stream error the Docker
-// client closes the stream, and haloyd must never run without an event source.
+// listenForDockerEvents resubscribes until cancellation because the Docker client
+// closes the stream on any error.
 func listenForDockerEvents(ctx context.Context, cli *client.Client, eventsChan chan ContainerEvent, errorsChan chan error, resyncChan chan struct{}, logger *slog.Logger) {
 	filterArgs := make(client.Filters)
 	filterArgs.Add("type", "container")
-	// Only receive events for containers managed by haloy.
 	filterArgs.Add("label", config.LabelAppName)
 
-	// Define allowed actions for event processing
 	allowedActions := map[string]struct{}{
 		"start":   {},
 		"restart": {},
@@ -482,8 +455,6 @@ func listenForDockerEvents(ctx context.Context, cli *client.Client, eventsChan c
 			if err != nil {
 				errorsChan <- err
 			}
-			// The stream is closed after any error (a nil error means the
-			// channel itself was closed). Wait a bit and re-subscribe.
 			select {
 			case <-ctx.Done():
 				return
@@ -491,7 +462,7 @@ func listenForDockerEvents(ctx context.Context, cli *client.Client, eventsChan c
 			}
 			stream = cli.Events(ctx, eventOptions)
 
-			// Events during the gap are lost; ask the main loop to resync.
+			// A disconnect can leave gaps in the event stream.
 			select {
 			case resyncChan <- struct{}{}:
 			default:
@@ -530,15 +501,12 @@ func labelsForEvent(ctx context.Context, cli *client.Client, event events.Messag
 	return labels
 }
 
-// logContainerFailureLogs extracts and logs container output from failed containers.
-// It deduplicates logs to avoid repeating the same output when multiple replicas fail
-// with the same error. This helps users debug why their deployment failed.
+// logContainerFailureLogs deduplicates identical output across failed replicas.
 func logContainerFailureLogs(ctx context.Context, cli *client.Client, logger *slog.Logger, failures []FailedContainer) {
 	if len(failures) == 0 {
 		return
 	}
 
-	// Track unique logs to avoid duplicating output when multiple replicas fail identically
 	seenLogs := make(map[string]bool)
 	const maxLogLines = 50
 
@@ -555,19 +523,16 @@ func logContainerFailureLogs(ctx context.Context, cli *client.Client, logger *sl
 			continue
 		}
 
-		// Trim whitespace and skip empty logs
 		logs = strings.TrimSpace(logs)
 		if logs == "" {
 			continue
 		}
 
-		// Deduplicate: only show each unique log output once
 		if seenLogs[logs] {
 			continue
 		}
 		seenLogs[logs] = true
 
-		// Log the container output
 		logger.Error("Container logs from failed instance",
 			"container_id", helpers.SafeIDPrefix(failure.ContainerID),
 			"logs", "\n"+logs)

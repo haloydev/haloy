@@ -37,12 +37,11 @@ const (
 	combinedCertExt      = ".pem"
 	accountFileName      = "account.json"
 
-	// ACME directory URLs
 	letsEncryptProduction = "https://acme-v02.api.letsencrypt.org/directory"
 	letsEncryptStaging    = "https://acme-staging-v02.api.letsencrypt.org/directory"
 )
 
-// ChallengeServer handles HTTP-01 ACME challenges
+// ChallengeServer handles HTTP-01 ACME challenges.
 type ChallengeServer struct {
 	mu         sync.RWMutex
 	challenges map[string]string // token -> keyAuth
@@ -50,7 +49,6 @@ type ChallengeServer struct {
 	port       string
 }
 
-// NewChallengeServer creates a new HTTP-01 challenge server
 func NewChallengeServer(port string) *ChallengeServer {
 	cs := &ChallengeServer{
 		challenges: make(map[string]string),
@@ -64,40 +62,33 @@ func NewChallengeServer(port string) *ChallengeServer {
 	return cs
 }
 
-// Start begins listening for ACME challenges
 func (cs *ChallengeServer) Start() error {
 	go func() {
 		if err := cs.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			// Log error but don't crash - challenges will fail if server isn't running
 		}
 	}()
 	return nil
 }
 
-// Stop shuts down the challenge server
 func (cs *ChallengeServer) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return cs.server.Shutdown(ctx)
 }
 
-// SetChallenge registers a challenge token and its key authorization
 func (cs *ChallengeServer) SetChallenge(token, keyAuth string) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	cs.challenges[token] = keyAuth
 }
 
-// ClearChallenge removes a challenge token
 func (cs *ChallengeServer) ClearChallenge(token string) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	delete(cs.challenges, token)
 }
 
-// ServeHTTP handles HTTP-01 challenge requests
 func (cs *ChallengeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Expected path: /.well-known/acme-challenge/{token}
 	prefix := "/.well-known/acme-challenge/"
 	if !strings.HasPrefix(r.URL.Path, prefix) {
 		http.NotFound(w, r)
@@ -123,13 +114,12 @@ func (cs *ChallengeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(keyAuth))
 }
 
-// ACMEAccount represents a stored ACME account
+// ACMEAccount represents a stored ACME account.
 type ACMEAccount struct {
 	URL        string `json:"url"`
 	PrivateKey []byte `json:"private_key"` // PEM encoded
 }
 
-// ACMEClientManager manages ACME client and account
 type ACMEClientManager struct {
 	client      *acme.Client
 	account     *acme.Account
@@ -141,7 +131,6 @@ type ACMEClientManager struct {
 	initialized bool
 }
 
-// NewACMEClientManager creates a new ACME client manager
 func NewACMEClientManager(certDir string, staging bool) (*ACMEClientManager, error) {
 	accountDir := filepath.Join(certDir, accountsDirName)
 	if err := os.MkdirAll(accountDir, constants.ModeDirPrivate); err != nil {
@@ -155,7 +144,7 @@ func NewACMEClientManager(certDir string, staging bool) (*ACMEClientManager, err
 	}, nil
 }
 
-// GetClient returns the ACME client, initializing it if necessary
+// GetClient initializes the ACME client on first use.
 func (m *ACMEClientManager) GetClient(ctx context.Context) (*acme.Client, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -178,12 +167,10 @@ func (m *ACMEClientManager) loadOrCreateAccount(ctx context.Context) error {
 		directoryURL = letsEncryptStaging
 	}
 
-	// Try to load existing account
 	data, err := os.ReadFile(m.accountPath)
 	if err == nil {
 		var stored ACMEAccount
 		if err := json.Unmarshal(data, &stored); err == nil && stored.URL != "" {
-			// Parse the stored private key
 			block, _ := pem.Decode(stored.PrivateKey)
 			if block != nil {
 				privateKey, err := x509.ParseECPrivateKey(block.Bytes)
@@ -200,7 +187,6 @@ func (m *ACMEClientManager) loadOrCreateAccount(ctx context.Context) error {
 		}
 	}
 
-	// Create new account
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("failed to generate account key: %w", err)
@@ -212,14 +198,12 @@ func (m *ACMEClientManager) loadOrCreateAccount(ctx context.Context) error {
 		DirectoryURL: directoryURL,
 	}
 
-	// Register with ACME server (no email required)
 	account, err := m.client.Register(ctx, &acme.Account{}, acme.AcceptTOS)
 	if err != nil {
 		return fmt.Errorf("failed to register ACME account: %w", err)
 	}
 	m.account = account
 
-	// Save account for future use
 	keyBytes, err := x509.MarshalECPrivateKey(privateKey)
 	if err != nil {
 		return fmt.Errorf("failed to marshal private key: %w", err)
@@ -247,20 +231,19 @@ func (m *ACMEClientManager) loadOrCreateAccount(ctx context.Context) error {
 	return nil
 }
 
-// ObtainCertificate obtains a certificate for the given domains using HTTP-01 challenge
+// ObtainCertificate uses HTTP-01 challenges to obtain a certificate for the given
+// domains.
 func (m *ACMEClientManager) ObtainCertificate(ctx context.Context, domains []string, challengeServer *ChallengeServer) (certPEM, keyPEM []byte, err error) {
 	client, err := m.GetClient(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to get ACME client: %w", err)
 	}
 
-	// Create order for the domains
 	order, err := client.AuthorizeOrder(ctx, acme.DomainIDs(domains...))
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create order: %w", err)
 	}
 
-	// Complete authorizations
 	for _, authURL := range order.AuthzURLs {
 		auth, err := client.GetAuthorization(ctx, authURL)
 		if err != nil {
@@ -268,10 +251,9 @@ func (m *ACMEClientManager) ObtainCertificate(ctx context.Context, domains []str
 		}
 
 		if auth.Status == acme.StatusValid {
-			continue // Already authorized
+			continue
 		}
 
-		// Find HTTP-01 challenge
 		var challenge *acme.Challenge
 		for _, c := range auth.Challenges {
 			if c.Type == "http-01" {
@@ -283,34 +265,28 @@ func (m *ACMEClientManager) ObtainCertificate(ctx context.Context, domains []str
 			return nil, nil, fmt.Errorf("no HTTP-01 challenge found for %s", auth.Identifier.Value)
 		}
 
-		// Get key authorization
 		keyAuth, err := client.HTTP01ChallengeResponse(challenge.Token)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to get challenge response: %w", err)
 		}
 
-		// Set up challenge response
 		challengeServer.SetChallenge(challenge.Token, keyAuth)
 		defer challengeServer.ClearChallenge(challenge.Token)
 
-		// Accept the challenge
 		if _, err := client.Accept(ctx, challenge); err != nil {
 			return nil, nil, fmt.Errorf("failed to accept challenge: %w", err)
 		}
 
-		// Wait for authorization to be valid
 		if _, err := client.WaitAuthorization(ctx, authURL); err != nil {
 			return nil, nil, wrapAuthorizationError(auth.Identifier.Value, err)
 		}
 	}
 
-	// Generate certificate private key
 	certKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to generate certificate key: %w", err)
 	}
 
-	// Create CSR
 	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
 		Subject:  pkix.Name{CommonName: domains[0]},
 		DNSNames: domains,
@@ -319,13 +295,11 @@ func (m *ACMEClientManager) ObtainCertificate(ctx context.Context, domains []str
 		return nil, nil, fmt.Errorf("failed to create CSR: %w", err)
 	}
 
-	// Wait for order to be ready
 	order, err = client.WaitOrder(ctx, order.URI)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed waiting for order: %w", err)
 	}
 
-	// Finalize the order
 	derCerts, certURL, err := client.CreateOrderCert(ctx, order.FinalizeURL, csr, true)
 	if err != nil && certURL != "" && isIssuedCertificatePending(err) {
 		derCerts, err = fetchIssuedCertificateWithRetry(ctx, client, certURL, true)
@@ -334,7 +308,6 @@ func (m *ACMEClientManager) ObtainCertificate(ctx context.Context, domains []str
 		return nil, nil, fmt.Errorf("failed to finalize order: %w", err)
 	}
 
-	// Encode certificate chain
 	var certBuf bytes.Buffer
 	for _, derCert := range derCerts {
 		pem.Encode(&certBuf, &pem.Block{
@@ -343,7 +316,6 @@ func (m *ACMEClientManager) ObtainCertificate(ctx context.Context, domains []str
 		})
 	}
 
-	// Encode private key
 	keyBytes, err := x509.MarshalECPrivateKey(certKey)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to marshal certificate key: %w", err)
@@ -472,15 +444,14 @@ func (m *CertificatesManager) Stop() {
 
 func (cm *CertificatesManager) RefreshSync(logger *slog.Logger, domains []CertificatesDomain) error {
 	renewedDomains, err := cm.checkRenewals(logger, domains)
-	// Signal even on partial failure so the proxy reloads the certificates
-	// that were renewed before the error.
+	// A partial failure can still leave renewed certificates for the proxy to reload.
 	if len(renewedDomains) > 0 && cm.updateSignal != nil {
 		cm.updateSignal <- "certificates_renewed"
 	}
 	return err
 }
 
-// Refresh is used for periodic refreshes of certificates.
+// Refresh schedules a debounced certificate check.
 func (cm *CertificatesManager) Refresh(logger *slog.Logger, domains []CertificatesDomain) {
 	logger.Debug("Refresh requested for certificate manager, using debouncer.")
 
@@ -489,8 +460,6 @@ func (cm *CertificatesManager) Refresh(logger *slog.Logger, domains []Certificat
 		if err != nil {
 			logger.Error("Certificate refresh failed", "error", err)
 		}
-		// Signal the update channel to reload certificates if any were renewed,
-		// even on partial failure.
 		if len(renewedDomains) > 0 {
 			if cm.updateSignal != nil {
 				cm.updateSignal <- "certificates_renewed"
@@ -517,11 +486,9 @@ func (cm *CertificatesManager) checkRenewals(logger *slog.Logger, domains []Cert
 			"original", len(domains), "unique", len(uniqueDomains))
 	}
 
-	// Build the current desired state - only one entry per canonical domain
 	currentState := make(map[string]CertificatesDomain)
 	for _, domain := range uniqueDomains {
 		if existing, exists := currentState[domain.Canonical]; exists {
-			// Prefer the configuration with more aliases
 			if len(domain.Aliases) > len(existing.Aliases) {
 				logger.Debug("Using domain configuration with more aliases",
 					"domain", domain.Canonical,
@@ -546,17 +513,14 @@ func (cm *CertificatesManager) checkRenewals(logger *slog.Logger, domains []Cert
 			continue
 		}
 
-		// Check if certificate needs renewal due to expiry
 		needsRenewal, err := cm.needsRenewalDueToExpiry(logger, domain)
 		if err != nil {
 			logger.Error("Failed to check expiry", "domain", canonical, "error", err)
-			// Treat error as needing renewal to be safe
 			needsRenewal = true
 		}
 
-		// Obtain certificate if needed. Any existing certificate is kept on
-		// disk until saveCertificate atomically replaces it, so a failed
-		// obtain never leaves a domain without its previous certificate.
+		// Atomic replacement leaves the previous certificate available if renewal
+		// fails.
 		allDomains := []string{domain.Canonical}
 		allDomains = append(allDomains, domain.Aliases...)
 		if configChanged || needsRenewal {
@@ -570,8 +534,7 @@ func (cm *CertificatesManager) checkRenewals(logger *slog.Logger, domains []Cert
 				"aliases", domain.Aliases)
 			obtainedDomain, err := cm.obtainCertificate(logger, domain)
 			if err != nil {
-				// Continue with the remaining domains; one misconfigured
-				// domain must not block renewals for the others.
+				// A failed renewal affects only this domain.
 				logger.Error("Failed to obtain certificate", "domain", canonical, "error", err)
 				errs = append(errs, err)
 				continue
@@ -592,11 +555,9 @@ func (cm *CertificatesManager) checkRenewals(logger *slog.Logger, domains []Cert
 	return renewedDomains, errors.Join(errs...)
 }
 
-// hasConfigurationChanged checks if the domain configuration has changed compared to existing certificate
 func (cm *CertificatesManager) hasConfigurationChanged(logger *slog.Logger, domain CertificatesDomain) (bool, error) {
 	combinedCertKeyPath := filepath.Join(cm.config.CertDir, domain.Canonical+combinedCertExt)
 
-	// If certificate files don't exist, configuration has "changed" (need to create)
 	if _, err := os.Stat(combinedCertKeyPath); os.IsNotExist(err) {
 		logger.Debug("Certificate files don't exist, needs creation", "domain", domain.Canonical)
 		return true, nil
@@ -614,8 +575,7 @@ func (cm *CertificatesManager) hasConfigurationChanged(logger *slog.Logger, doma
 		return true, nil
 	}
 
-	// Check if staging/production mode changed
-	// Staging certs have "(STAGING)" in the issuer name
+	// Staging certificates have "(STAGING)" in the issuer name.
 	isStagingCert := strings.Contains(parsedCert.Issuer.String(), "(STAGING)")
 	if isStagingCert != cm.config.TlsStaging {
 		if cm.config.TlsStaging {
@@ -636,15 +596,13 @@ func (cm *CertificatesManager) hasConfigurationChanged(logger *slog.Logger, doma
 	return !reflect.DeepEqual(requiredDomains, existingDomains), nil
 }
 
-// needsRenewalDueToExpiry checks if certificate needs renewal due to expiry
 func (cm *CertificatesManager) needsRenewalDueToExpiry(logger *slog.Logger, domain CertificatesDomain) (bool, error) {
 	certFilePath := filepath.Join(cm.config.CertDir, domain.Canonical+combinedCertExt)
 
-	// If certificate doesn't exist, we need to obtain one
 	certData, err := os.ReadFile(certFilePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return true, nil // File doesn't exist, need to obtain
+			return true, nil
 		}
 		return false, err
 	}
@@ -654,7 +612,6 @@ func (cm *CertificatesManager) needsRenewalDueToExpiry(logger *slog.Logger, doma
 		return true, nil
 	}
 
-	// Check if certificate expires within 30 days
 	if time.Until(parsedCert.NotAfter) < 30*24*time.Hour {
 		logger.Info("Certificate expires soon and needs renewal", "domain", domain.Canonical)
 		return true, nil
@@ -664,15 +621,12 @@ func (cm *CertificatesManager) needsRenewalDueToExpiry(logger *slog.Logger, doma
 }
 
 func (cm *CertificatesManager) validateDomain(logger *slog.Logger, domain string) error {
-	// Check if domain resolves
 	ips, err := net.LookupIP(domain)
 	if err != nil {
-		// Try to determine the specific issue
 		errorMessage := cm.buildDomainErrorMessage(domain, err)
 		return fmt.Errorf("\n\n%s", errorMessage)
 	}
 
-	// Additional check: ensure domain resolves to a reachable IP
 	if len(ips) == 0 {
 		return fmt.Errorf(`domain %s has no IP addresses assigned
 
@@ -681,8 +635,7 @@ Please add DNS records:
 - Test with: dig A %s`, domain, domain, domain)
 	}
 
-	// Check if domain points to this server. Resolve via public DNS-over-HTTPS
-	// so /etc/hosts entries and local resolver caches don't skew the result.
+	// Public DNS avoids local resolver caches and /etc/hosts overrides.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	domainIPs, err := helpers.ResolveDomainDoH(ctx, domain)
@@ -706,7 +659,6 @@ Please add DNS records:
 		serverIPs = append(serverIPs, externalIP)
 	}
 	if len(serverIPs) == 0 {
-		// Can't determine any server IP, skip this check
 		return nil
 	}
 
@@ -812,7 +764,6 @@ func (m *CertificatesManager) saveCertificate(domain string, keyPEM, certPEM []b
 		return fmt.Errorf("failed to save temporary combined certificate/key: %w", err)
 	}
 
-	// Atomic replace
 	if err := os.Rename(tmpPath, combinedPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("failed to atomically replace combined certificate/key: %w", err)
@@ -872,7 +823,6 @@ func (m *CertificatesManager) CleanupExpiredCertificates(logger *slog.Logger, do
 	logger.Debug("Certificate cleanup complete. Deleted expired/orphaned certificate sets for unmanaged domains")
 }
 
-// parseCertificate takes PEM encoded certificate data and returns the parsed x509.Certificate
 func parseCertificate(certData []byte) (*x509.Certificate, error) {
 	var block *pem.Block
 	rest := certData

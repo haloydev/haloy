@@ -1,7 +1,5 @@
-// Package haloyproxy wires up the standalone haloy-proxy daemon: the reverse
-// proxy data plane (ports 80/443) plus a control API on a unix domain socket
-// that haloyd pushes routing snapshots to. It boots from the snapshot file
-// haloyd writes, so it serves last-known-good routes while haloyd is down.
+// Package haloyproxy runs the reverse proxy and its Unix control socket. The persisted
+// routing snapshot lets the proxy restart independently of haloyd.
 package haloyproxy
 
 import (
@@ -30,8 +28,7 @@ func Run(debug bool) error {
 	return RunOn(debug, ":80", ":443")
 }
 
-// RunOn is Run with explicit listen addresses, so tools/stress can exercise
-// the real daemon on unprivileged ports.
+// RunOn runs the proxy on explicit listen addresses, including unprivileged ports.
 func RunOn(debug bool, httpAddr, httpsAddr string) error {
 	logLevel := slog.LevelInfo
 	if debug {
@@ -58,9 +55,8 @@ func RunOn(debug bool, httpAddr, httpsAddr string) error {
 	proxyServer := proxy.New(logger, certManager)
 	control := newControlServer(proxyServer, certManager, logger)
 
-	// Boot from the last snapshot haloyd wrote, if any. A missing or broken
-	// snapshot is not fatal: binding 80/443 with existing certificates and a
-	// working ACME challenge path beats crash-looping.
+	// Even without a usable snapshot, the proxy can serve existing certificates and
+	// forward ACME challenges.
 	snapshotPath := filepath.Join(proxyDir, constants.ProxySnapshotFileName)
 	if snap, err := proxywire.ReadSnapshotFile(snapshotPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

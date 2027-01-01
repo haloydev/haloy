@@ -14,7 +14,6 @@ const plainHTTPPrefix = "http://"
 // and lookups: host[:port]. HTTPS is implied, so an explicit http:// is kept,
 // except for localhost, which always uses HTTP.
 func NormalizeServerURL(rawURL string) (string, error) {
-	// If no protocol specified, assume https://
 	if !strings.Contains(rawURL, "://") {
 		rawURL = "https://" + rawURL
 	}
@@ -43,7 +42,6 @@ func BuildServerURL(normalizedURL string) string {
 	if strings.HasPrefix(normalizedURL, plainHTTPPrefix) {
 		return normalizedURL
 	}
-	// Default to HTTPS for API calls, HTTP for localhost
 	if IsLocalhost(normalizedURL) {
 		return plainHTTPPrefix + normalizedURL
 	}
@@ -62,12 +60,10 @@ func IsLocalhost(serverURL string) bool {
 
 func isLocalHostPort(hostPort string) bool {
 	host := hostPort
-	// Handle host:port format (works for both IPv4 and IPv6)
 	if h, _, err := net.SplitHostPort(hostPort); err == nil {
 		host = h
 	}
 
-	// Remove brackets from IPv6 (e.g., "[::1]" -> "::1")
 	host = strings.Trim(host, "[]")
 
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"

@@ -1,7 +1,6 @@
 #!/bin/sh
 set -e
 
-# --- Detect download tool ---
 if command -v curl >/dev/null 2>&1; then
     FETCH="curl"
 elif command -v wget >/dev/null 2>&1; then
@@ -36,10 +35,8 @@ fetch_to_file() {
     fi
 }
 
-# The directory to install the binary to. Can be overridden by setting the DIR environment variable.
 DIR="${DIR:-"$HOME/.local/bin"}"
 
-# --- Auto-detect OS and Architecture ---
 OS=$(uname -s)
 case "$OS" in
     Linux*)   PLATFORM="linux" ;;
@@ -54,12 +51,10 @@ case "$ARCH" in
     *)        echo "Error: Unsupported architecture '$ARCH'. Haloy supports amd64 (x86_64) and arm64." >&2; exit 1 ;;
 esac
 
-# --- Fetch the latest version from GitHub ---
 echo "Finding the latest version of Haloy..."
 GITHUB_API_URL="https://api.github.com/repos/haloydev/haloy/releases"
 GITHUB_RESPONSE=$(fetch "$GITHUB_API_URL" 2>/dev/null || true)
 
-# Check if the response indicates no releases
 if echo "$GITHUB_RESPONSE" | grep -q '"message": "Not Found"'; then
     echo "Error: No releases found for Haloy. Please check https://github.com/haloydev/haloy/releases" >&2
     exit 1
@@ -72,18 +67,15 @@ if [ -z "$GITHUB_LATEST_VERSION" ]; then
     exit 1
 fi
 
-# --- Download and Install ---
 BINARY_NAME="haloy-${PLATFORM}-${ARCH}"
 DOWNLOAD_URL="https://github.com/haloydev/haloy/releases/download/${GITHUB_LATEST_VERSION}/${BINARY_NAME}"
 INSTALL_PATH="$DIR/haloy"
 
-# Create the installation directory if it doesn't exist
 mkdir -p "$DIR"
 
 echo "Downloading Haloy ${GITHUB_LATEST_VERSION} for ${PLATFORM}/${ARCH}..."
-# Download to a temporary file and rename into place. Overwriting an existing
-# binary in place can make macOS kill the next execution of it because the
-# kernel caches the code signature per inode; a rename creates a new inode.
+# macOS caches code signatures by inode. Replacing the binary by rename
+# gives it a new inode so the next run uses the new signature.
 TMP_PATH="$INSTALL_PATH.tmp.$$"
 trap 'rm -f "$TMP_PATH"' EXIT
 fetch_to_file "$DOWNLOAD_URL" "$TMP_PATH"
@@ -95,8 +87,6 @@ echo ""
 echo "Haloy client has been installed to '$INSTALL_PATH'"
 echo ""
 
-# --- Check if DIR is in PATH ---
-# Use case statement for POSIX-compliant substring check
 case ":$PATH:" in
     *":$DIR:"*)
         echo "You can now run 'haloy' from anywhere!"
@@ -112,11 +102,9 @@ case ":$PATH:" in
         ;;
 esac
 
-# --- Install shell completions ---
 SHELL_NAME="$(basename "$SHELL" 2>/dev/null || true)"
 
-# Generate completions to a temporary file and only replace the existing
-# completion file on success, so a failed generation can't truncate it.
+# A failed generation leaves the existing completion file intact.
 write_completions() {
     COMP_SHELL="$1"
     COMP_FILE="$2"

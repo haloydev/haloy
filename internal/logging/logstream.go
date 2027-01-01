@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// LogEntry represents a structured log entry for streaming logs
+// LogEntry represents a structured log entry for streaming.
 type LogEntry struct {
 	Level                string         `json:"level"`
 	Message              string         `json:"message"`
@@ -23,7 +23,6 @@ type LogEntry struct {
 	IsHaloydInitComplete bool           `json:"isHaloydInitComplete,omitempty"`
 }
 
-// StreamPublisher defines the interface for publishing log entries to streams
 type StreamPublisher interface {
 	Publish(entry LogEntry)
 
@@ -36,21 +35,20 @@ type StreamPublisher interface {
 	Close()
 }
 
-// LogBroker manages log streams for different deployment IDs
+// LogBroker manages general and per-deployment log streams.
 type LogBroker struct {
 	streams map[string]chan LogEntry // subscriberID -> channel
-	buffer  []LogEntry               // Buffer for historical logs
+	buffer  []LogEntry
 
 	deploymentStreams map[string]chan LogEntry // One channel per deployment ID
 	deploymentBuffer  map[string][]LogEntry
 
-	maxBuffer        int // Maximum buffered logs
+	maxBuffer        int
 	subscriberIDSeed int
 	mutex            sync.RWMutex
 	closed           bool
 }
 
-// NewLogBroker creates a new log broker
 func NewLogBroker() StreamPublisher {
 	return &LogBroker{
 		streams:           make(map[string]chan LogEntry),
@@ -62,7 +60,7 @@ func NewLogBroker() StreamPublisher {
 	}
 }
 
-// Publish publishes a log entry to the general stream and deployment-specific streams
+// Publish drops slow subscribers when their channels fill.
 func (lb *LogBroker) Publish(entry LogEntry) {
 	lb.mutex.Lock()
 	defer lb.mutex.Unlock()
@@ -76,12 +74,10 @@ func (lb *LogBroker) Publish(entry LogEntry) {
 		lb.buffer = lb.buffer[len(lb.buffer)-lb.maxBuffer:]
 	}
 
-	// Send to all general subscribers
 	for subscriberID, ch := range lb.streams {
 		select {
 		case ch <- entry:
 		default:
-			// Channel full, close slow subscriber
 			close(ch)
 			delete(lb.streams, subscriberID)
 		}
@@ -92,7 +88,6 @@ func (lb *LogBroker) Publish(entry LogEntry) {
 	}
 }
 
-// publishToDeployment is a private helper for deployment-specific publishing
 func (lb *LogBroker) publishToDeployment(deploymentID string, entry LogEntry) {
 	buffer := lb.deploymentBuffer[deploymentID]
 	buffer = append(buffer, entry)
@@ -101,12 +96,10 @@ func (lb *LogBroker) publishToDeployment(deploymentID string, entry LogEntry) {
 	}
 	lb.deploymentBuffer[deploymentID] = buffer
 
-	// Send to deployment subscriber if exists
 	if ch, exists := lb.deploymentStreams[deploymentID]; exists {
 		select {
 		case ch <- entry:
 		default:
-			// Channel full, close slow subscriber
 			close(ch)
 			delete(lb.deploymentStreams, deploymentID)
 			delete(lb.deploymentBuffer, deploymentID)
@@ -114,7 +107,7 @@ func (lb *LogBroker) publishToDeployment(deploymentID string, entry LogEntry) {
 	}
 }
 
-// SubscribeGeneral creates a subscription for all logs and returns the channel and subscriber ID
+// SubscribeGeneral returns a stream of all logs and its subscription ID.
 func (lb *LogBroker) SubscribeGeneral() (<-chan LogEntry, string) {
 	lb.mutex.Lock()
 	defer lb.mutex.Unlock()
@@ -125,30 +118,24 @@ func (lb *LogBroker) SubscribeGeneral() (<-chan LogEntry, string) {
 		return ch, ""
 	}
 
-	// Generate unique subscriber ID
 	subscriberID := lb.generateSubscriberID()
 
-	// Create new general subscription
 	ch := make(chan LogEntry, 100)
 
-	// Copy buffered general logs
 	var bufferCopy []LogEntry
 	if len(lb.buffer) > 0 {
 		bufferCopy = make([]LogEntry, len(lb.buffer))
 		copy(bufferCopy, lb.buffer)
 	}
 
-	// Store the channel
 	lb.streams[subscriberID] = ch
 
-	// Send buffered logs in a separate goroutine
 	if len(bufferCopy) > 0 {
 		go func() {
 			for _, entry := range bufferCopy {
 				select {
 				case ch <- entry:
 				case <-time.After(2 * time.Second):
-					// Timeout, subscriber is too slow
 					lb.mutex.Lock()
 					if existingCh, exists := lb.streams[subscriberID]; exists && existingCh == ch {
 						close(ch)
@@ -164,7 +151,6 @@ func (lb *LogBroker) SubscribeGeneral() (<-chan LogEntry, string) {
 	return ch, subscriberID
 }
 
-// UnsubscribeGeneral removes a specific general subscriber
 func (lb *LogBroker) UnsubscribeGeneral(subscriberID string) {
 	lb.mutex.Lock()
 	defer lb.mutex.Unlock()
@@ -175,7 +161,7 @@ func (lb *LogBroker) UnsubscribeGeneral(subscriberID string) {
 	}
 }
 
-// SubscribeDeployment creates a new subscription for a deployment ID
+// SubscribeDeployment returns the shared channel for a deployment.
 func (lb *LogBroker) SubscribeDeployment(deploymentID string) <-chan LogEntry {
 	lb.mutex.Lock()
 	defer lb.mutex.Unlock()
@@ -186,14 +172,12 @@ func (lb *LogBroker) SubscribeDeployment(deploymentID string) <-chan LogEntry {
 		return ch
 	}
 
-	// Check if already subscribed
 	if existingCh, exists := lb.deploymentStreams[deploymentID]; exists {
 		return existingCh
 	}
 
-	// Replay buffered events in order before accepting live messages.
-	// The channel has room for the full replay and a burst of live logs.
-	// No asynchronous writer can race with terminal-event unsubscription.
+	// Replaying under the lock preserves order and avoids racing with
+	// unsubscription. The channel fits the backlog plus a burst of live events.
 	buffer := lb.deploymentBuffer[deploymentID]
 	ch := make(chan LogEntry, len(buffer)+lb.maxBuffer)
 	for _, entry := range buffer {
@@ -204,7 +188,6 @@ func (lb *LogBroker) SubscribeDeployment(deploymentID string) <-chan LogEntry {
 	return ch
 }
 
-// UnsubscribeDeployment removes a deployment subscriber
 func (lb *LogBroker) UnsubscribeDeployment(deploymentID string) {
 	lb.mutex.Lock()
 	defer lb.mutex.Unlock()
@@ -216,7 +199,7 @@ func (lb *LogBroker) UnsubscribeDeployment(deploymentID string) {
 	delete(lb.deploymentBuffer, deploymentID)
 }
 
-// Close shuts down the log broker and closes all channels
+// Close shuts down the broker and closes all subscriber channels.
 func (lb *LogBroker) Close() {
 	lb.mutex.Lock()
 	defer lb.mutex.Unlock()
@@ -227,24 +210,20 @@ func (lb *LogBroker) Close() {
 
 	lb.closed = true
 
-	// Close all general streams
 	for subscriberID, ch := range lb.streams {
 		close(ch)
 		delete(lb.streams, subscriberID)
 	}
 
-	// Close all deployment streams
 	for deploymentID, ch := range lb.deploymentStreams {
 		close(ch)
 		delete(lb.deploymentStreams, deploymentID)
 	}
 
-	// Clear buffers
 	lb.buffer = nil
 	lb.deploymentBuffer = nil
 }
 
-// generateSubscriberID creates a unique subscriber ID
 func (lb *LogBroker) generateSubscriberID() string {
 	id := lb.subscriberIDSeed
 	lb.subscriberIDSeed++
@@ -266,15 +245,12 @@ func NewStreamHandler(publisher StreamPublisher, level slog.Leveler) slog.Handle
 	}
 }
 
-// Handle processes log records and publishes them to streams
 func (sh *StreamHandler) Handle(ctx context.Context, rec slog.Record) error {
-	// Extract deployment ID and other fields
 	var deploymentID, appName string
 	var isDeploymentComplete, isDeploymentFailed, isDeploymentSuccess, isHaloydInitComplete bool
 	var domains []string
 	fields := make(map[string]any)
 
-	// Process persistent attributes from With() calls
 	for _, attr := range sh.persistentAttrs {
 		switch attr.Key {
 		case AttrDeploymentID:
@@ -287,7 +263,7 @@ func (sh *StreamHandler) Handle(ctx context.Context, rec slog.Record) error {
 			isDeploymentSuccess = attr.Value.Bool()
 		case AttrHaloydInitComplete:
 			isHaloydInitComplete = attr.Value.Bool()
-		case AttrAppName, AttrApp: // Handle both "appName" and "app"
+		case AttrAppName, AttrApp:
 			appName = attr.Value.String()
 		case AttrDomains:
 			if arr, ok := attr.Value.Any().([]string); ok {
@@ -304,7 +280,7 @@ func (sh *StreamHandler) Handle(ctx context.Context, rec slog.Record) error {
 		}
 	}
 
-	// Process record attributes (these can override persistent ones)
+	// Record attributes override persistent ones.
 	rec.Attrs(func(a slog.Attr) bool {
 		switch a.Key {
 		case AttrDeploymentID:
@@ -317,7 +293,7 @@ func (sh *StreamHandler) Handle(ctx context.Context, rec slog.Record) error {
 			isDeploymentSuccess = a.Value.Bool()
 		case AttrHaloydInitComplete:
 			isHaloydInitComplete = a.Value.Bool()
-		case AttrAppName, AttrApp: // Handle both "appName" and "app"
+		case AttrAppName, AttrApp:
 			appName = a.Value.String()
 		case AttrDomains:
 			if arr, ok := a.Value.Any().([]string); ok {
@@ -335,7 +311,6 @@ func (sh *StreamHandler) Handle(ctx context.Context, rec slog.Record) error {
 		return true
 	})
 
-	// Create single log entry that routes automatically
 	entry := LogEntry{
 		Level:                rec.Level.String(),
 		Message:              rec.Message,
@@ -350,7 +325,6 @@ func (sh *StreamHandler) Handle(ctx context.Context, rec slog.Record) error {
 		IsHaloydInitComplete: isHaloydInitComplete,
 	}
 
-	// Single publish call handles all routing
 	if sh.publisher != nil {
 		sh.publisher.Publish(entry)
 	}
@@ -358,9 +332,7 @@ func (sh *StreamHandler) Handle(ctx context.Context, rec slog.Record) error {
 	return nil
 }
 
-// WithAttrs creates a new handler with additional persistent attributes
 func (sh *StreamHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
-	// Combine existing persistent attributes with new ones
 	newAttrs := make([]slog.Attr, len(sh.persistentAttrs)+len(attrs))
 	copy(newAttrs, sh.persistentAttrs)
 	copy(newAttrs[len(sh.persistentAttrs):], attrs)
@@ -381,11 +353,10 @@ func (sh *StreamHandler) Enabled(_ context.Context, level slog.Level) bool {
 	return level >= minLevel
 }
 
-// WithGroup creates a new handler with a group
 func (sh *StreamHandler) WithGroup(_ string) slog.Handler {
 	return &StreamHandler{
 		publisher:       sh.publisher,
 		level:           sh.level,
-		persistentAttrs: sh.persistentAttrs, // Keep persistent attrs through groups
+		persistentAttrs: sh.persistentAttrs,
 	}
 }

@@ -60,7 +60,6 @@ if [ -z "$HOSTNAME" ]; then
     exit 1
 fi
 
-# Use the current username from the shell unless a remote user is specified.
 DEFAULT_USERNAME=$(whoami)
 TARGET_HOST=${HOSTNAME##*@}
 if [[ "$HOSTNAME" == *"@"* ]]; then
@@ -74,9 +73,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 version=$(HALOY_VERSION="$VERSION_OVERRIDE" HALOY_VERSION_SUFFIX="$VERSION_SUFFIX" "$SCRIPT_DIR/get-version.sh")
 echo "Building version: $version"
 
-# Detect target platform
 if [ "$TARGET_HOST" = "localhost" ] || [ "$TARGET_HOST" = "127.0.0.1" ]; then
-    # Local deployment - detect current platform
     OS=$(uname -s)
     ARCH=$(uname -m)
 
@@ -111,14 +108,11 @@ if [ "$TARGET_HOST" = "localhost" ] || [ "$TARGET_HOST" = "127.0.0.1" ]; then
 
     echo "Building for local platform: $GOOS/$GOARCH"
 else
-    # Remote deployment - assume Linux amd64
     GOOS="linux"
     GOARCH="amd64"
     echo "Building for remote platform: $GOOS/$GOARCH"
 fi
 
-# Build the CLI binary using detected/default platform
-# Using same flags as production: -s -w strips debug symbols, -trimpath for reproducible builds
 BUILD_DIR=$(mktemp -d)
 CLI_BUILD_PATH="$BUILD_DIR/$CLI_BINARY_NAME"
 
@@ -127,7 +121,6 @@ CLI_BUILD_PATH="$BUILD_DIR/$CLI_BINARY_NAME"
     CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -trimpath -ldflags="-s -w -X 'github.com/haloydev/haloy/internal/constants.Version=$version'" -o "$CLI_BUILD_PATH" ./cmd/haloy
 )
 
-# Support localhost: If HOSTNAME is localhost (or 127.0.0.1), use local commands instead of SSH/SCP.
 if [ "$TARGET_HOST" = "localhost" ] || [ "$TARGET_HOST" = "127.0.0.1" ]; then
     echo "Using local deployment for ${HOSTNAME}"
 
@@ -135,7 +128,6 @@ if [ "$TARGET_HOST" = "localhost" ] || [ "$TARGET_HOST" = "127.0.0.1" ]; then
     mkdir -p "$LOCAL_BIN_DIR"
     cp "$CLI_BUILD_PATH" "$LOCAL_BIN_DIR/$CLI_BINARY_NAME"
 
-    # Make binary executable
     chmod +x "$LOCAL_BIN_DIR/$CLI_BINARY_NAME"
 else
     ssh "$SSH_TARGET" "mkdir -p \$HOME/.local/bin"

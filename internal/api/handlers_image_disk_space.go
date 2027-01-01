@@ -29,7 +29,7 @@ func (s *APIServer) handleImageDiskSpaceCheck() http.HandlerFunc {
 			return
 		}
 
-		// Runs again after pruning, so it must measure the disk on every call.
+		// Pruning can change the available space between checks.
 		var result diskSpaceCheckResult
 		err := s.ensureDiskSpaceOrPruneLayers(r.Context(), func() error {
 			var err error

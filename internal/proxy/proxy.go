@@ -23,13 +23,11 @@ import (
 	"github.com/haloydev/haloy/internal/helpers"
 )
 
-// Backend represents a backend server that can receive traffic.
 type Backend struct {
 	IP   string
 	Port string
 }
 
-// Route represents a domain route configuration.
 type Route struct {
 	Canonical string
 	Aliases   []string
@@ -43,7 +41,6 @@ type Route struct {
 	next atomic.Uint32
 }
 
-// nextBackendIndex selects the starting backend for a request.
 func (r *Route) nextBackendIndex() int {
 	if len(r.Backends) == 1 {
 		return 0
@@ -52,15 +49,13 @@ func (r *Route) nextBackendIndex() int {
 	return int(index) % len(r.Backends)
 }
 
-// Config is an immutable, validated routing snapshot. Build one with
-// RouteBuilder; the zero value routes nothing.
+// Config is an immutable routing snapshot. Its zero value routes nothing.
 type Config struct {
 	// routes maps canonical domains (lowercase) to their route configurations.
 	routes map[string]*Route
 	// hosts is a flat lookup index mapping every canonical domain and alias
 	// (lowercase) to its route.
-	hosts map[string]*Route
-	// apiDomain is the domain for the haloy API (lowercase).
+	hosts     map[string]*Route
 	apiDomain string
 	// apiBackend is the control plane's API listener; the zero value means no
 	// control plane is reachable and API traffic is answered with 503.
@@ -72,7 +67,6 @@ func (c *Config) FindRoute(host string) *Route {
 	return c.hosts[strings.ToLower(host)]
 }
 
-// findRouteLower looks up an already-lowercased host in the routing table.
 func (c *Config) findRouteLower(host string) *Route {
 	return c.hosts[host]
 }
@@ -122,7 +116,6 @@ type compiledBackend struct {
 	proxy *httputil.ReverseProxy
 }
 
-// compiledRoute pairs a Route with its pre-built backend proxies.
 type compiledRoute struct {
 	route     *Route
 	backends  []compiledBackend
@@ -206,24 +199,17 @@ type Proxy struct {
 	// timeout is short so a stalled app backend fails fast.
 	transport *http.Transport
 
-	// apiTransport carries control-plane traffic. Some API handlers (image
-	// upload and assemble) do minutes of synchronous work before writing any
-	// response, so this transport must not use the application timeout.
+	// apiTransport allows time for Docker to load images before responding.
 	apiTransport *http.Transport
 
-	// acmeProxy forwards ACME HTTP-01 challenges to haloyd's challenge server.
 	acmeProxy *httputil.ReverseProxy
 
-	// bufferPool shares response copy buffers across app and API proxies.
 	bufferPool *bufferPool
 
-	// attemptWriterPool reuses per-request ResponseWriter wrappers.
 	attemptWriterPool sync.Pool
 
-	// bodyIdleTimeout is requestBodyIdleTimeout, except in tests.
 	bodyIdleTimeout time.Duration
 
-	// For graceful shutdown
 	shutdownMu sync.Mutex
 	isShutdown bool
 
@@ -235,7 +221,6 @@ type Proxy struct {
 	hijackGroups int
 }
 
-// CertLoader is an interface for loading TLS certificates.
 type CertLoader interface {
 	GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error)
 }
@@ -246,26 +231,14 @@ const (
 	// limit response length.
 	appResponseHeaderTimeout = 60 * time.Second
 
-	// apiResponseHeaderTimeout bounds the control plane's slowest synchronous
-	// handler. haloyd loads uploaded images into Docker before responding and
-	// allows that to take up to 10 minutes (imageLoadTimeout in internal/api),
-	// so this must stay above that budget or the proxy answers 503 while the
-	// load is still succeeding.
+	// apiResponseHeaderTimeout exceeds the API's imageLoadTimeout so the proxy doesn't
+	// return 503 while Docker is still loading an image.
 	apiResponseHeaderTimeout = 15 * time.Minute
 )
 
-// newBackendTransport builds a pooled HTTP/1.1 transport for loopback and
-// container backends. Only the response header timeout differs between the
-// application and control-plane transports.
-//
-// The idle limits are generous because connections above them are closed when
-// a burst ends and must be redialed on the next one. Idle sockets to loopback
-// and Docker bridge backends are nearly free, and IdleConnTimeout still reaps
-// them.
-//
-// DisableCompression keeps the proxy transparent: without it the transport
-// adds Accept-Encoding: gzip for clients that sent none and decompresses the
-// response itself.
+// newBackendTransport pools HTTP/1.1 connections for loopback and container backends.
+// High idle limits reduce redials between bursts. Disabling automatic gzip negotiation
+// preserves the client's encoding preferences and the backend's response.
 func newBackendTransport(responseHeaderTimeout time.Duration) *http.Transport {
 	return &http.Transport{
 		DialContext: (&net.Dialer{
@@ -284,7 +257,6 @@ func newBackendTransport(responseHeaderTimeout time.Duration) *http.Transport {
 	}
 }
 
-// New creates a new Proxy instance.
 func New(logger *slog.Logger, certLoader CertLoader) *Proxy {
 	p := &Proxy{
 		logger:          logger,
@@ -314,12 +286,11 @@ func New(logger *slog.Logger, certLoader CertLoader) *Proxy {
 		},
 		Transport: p.transport,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			// ACME challenge not available - this is expected when no challenge is pending
+			// A missing challenge is normal outside certificate issuance.
 			http.Error(w, "ACME challenge not found", http.StatusNotFound)
 		},
 	}
 
-	// Initialize with empty config
 	emptyCfg := &Config{
 		routes: make(map[string]*Route),
 		hosts:  make(map[string]*Route),
@@ -485,7 +456,6 @@ func (p *Proxy) UpdateConfig(config *Config) {
 		"api_domain", config.APIDomain())
 }
 
-// GetConfig returns the current proxy configuration.
 func (p *Proxy) GetConfig() *Config {
 	return p.config.Load()
 }
@@ -506,7 +476,6 @@ func (p *Proxy) Start(httpAddr, httpsAddr string) error {
 		return fmt.Errorf("HTTPS listener: %w", err)
 	}
 
-	// Create HTTP server (redirects to HTTPS, handles ACME challenges)
 	p.httpServer = &http.Server{
 		Addr:              httpAddr,
 		Handler:           p.httpHandler(),
@@ -514,7 +483,6 @@ func (p *Proxy) Start(httpAddr, httpsAddr string) error {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	// Create HTTPS server with TLS
 	p.httpsServer = &http.Server{
 		Addr:              httpsAddr,
 		Handler:           p.httpsHandler(),
@@ -543,16 +511,13 @@ func (p *Proxy) Start(httpAddr, httpsAddr string) error {
 	return nil
 }
 
-// Err returns a channel that receives fatal listener errors occurring after
-// Start returned. A value on this channel means the proxy is no longer
-// serving traffic and the process should exit.
+// Err reports fatal listener failures after Start succeeds.
 func (p *Proxy) Err() <-chan error {
 	return p.fatalCh
 }
 
-// Shutdown gracefully shuts down both HTTP and HTTPS servers, then waits for
-// active WebSocket tunnels to drain. Tunnels still open when ctx expires are
-// force-closed.
+// Shutdown drains both listeners and hijacked tunnels. Tunnels still open when ctx
+// expires are force-closed.
 func (p *Proxy) Shutdown(ctx context.Context) error {
 	p.shutdownMu.Lock()
 	if p.isShutdown {
@@ -578,8 +543,7 @@ func (p *Proxy) Shutdown(ctx context.Context) error {
 		}
 	}
 
-	// Hijacked connections are not tracked by http.Server.Shutdown, so drain
-	// WebSockets and API TCP tunnels separately.
+	// http.Server.Shutdown loses track of connections after hijacking.
 	hijackDone := make(chan struct{})
 	go func() {
 		p.hijackWg.Wait()
@@ -647,33 +611,26 @@ func (p *Proxy) httpHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.limitUnproxiedBody(w, r)
 
-		// Allow ACME challenges through
 		if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
 			p.handleACMEChallenge(w, r)
 			return
 		}
 
-		// Get host without port
 		host := extractHost(r.Host)
 
-		// Always serve API over HTTP for localhost (local development).
-		// The Host header is client-controlled, so also require the connection
-		// to actually come from loopback.
+		// Remote clients can spoof Host, so the peer address matters too.
 		if helpers.IsLocalhost(host) && isLoopbackAddr(r.RemoteAddr) {
 			p.proxyToAPIBackend(w, r, time.Now())
 			return
 		}
 
-		// Determine redirect target (default: same host for unknown domains)
 		targetHost := host
 
 		config := p.config.Load()
 
-		// Check if this is the API domain
 		if config.APIDomain() != "" && host == config.APIDomain() {
 			targetHost = config.APIDomain()
 		} else if route := config.findRouteLower(host); route != nil {
-			// Redirect to canonical domain
 			targetHost = route.Canonical
 		}
 
@@ -689,7 +646,6 @@ func (p *Proxy) httpHandler() http.Handler {
 	})
 }
 
-// httpsHandler handles HTTPS requests (port 443).
 func (p *Proxy) httpsHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		startTime := time.Now()
@@ -706,8 +662,8 @@ func (p *Proxy) httpsHandler() http.Handler {
 			}
 			verified := verifyClient(r.TLS, cr.route.clientCAs)
 			if !verified {
-				// The connection may predate this CA policy. Force a fresh
-				// handshake on retry (Go sends GOAWAY for HTTP/2).
+				// The connection may predate this CA policy. Closing it forces a new
+				// handshake on retry.
 				w.Header().Set("Connection", "close")
 			}
 			if !verified || (cr.route.cloudflare && !validateCloudflareRequest(r)) {
@@ -722,7 +678,6 @@ func (p *Proxy) httpsHandler() http.Handler {
 			return
 		}
 
-		// Check if this is the API domain - forward to the control plane
 		if cc.apiDomain != "" && host == cc.apiDomain {
 			p.proxyToCompiledAPIBackend(w, r, cc.apiBackend, startTime)
 			return
@@ -735,7 +690,6 @@ func (p *Proxy) httpsHandler() http.Handler {
 
 		route := cr.route
 
-		// Check if this is an alias that should redirect to canonical
 		if host != route.Canonical {
 			canonicalURL := &url.URL{
 				Scheme:   "https",
@@ -749,7 +703,7 @@ func (p *Proxy) httpsHandler() http.Handler {
 			return
 		}
 
-		// Let ReverseProxy validate the 101 before tunneling on any route.
+		// ReverseProxy validates the 101 response before opening a tunnel.
 		if isWebSocketUpgrade(r) {
 			w = &trackedUpgradeWriter{ResponseWriter: w, proxy: p}
 		}
@@ -785,10 +739,8 @@ func (p *Proxy) putAttemptWriter(pw *proxyAttemptWriter) {
 	p.attemptWriterPool.Put(pw)
 }
 
-// proxyToCompiledBackend proxies the request to one of the route's backends. If
-// the dial fails and the route has other backends, the request is retried once
-// on the next backend; a dial error means no bytes were sent, so the request is
-// safe to replay.
+// proxyToCompiledBackend retries once on the next backend after a dial failure. No
+// request bytes have been sent at that point.
 func (p *Proxy) proxyToCompiledBackend(w http.ResponseWriter, r *http.Request, cr *compiledRoute, startTime time.Time) {
 	r, body := p.newProxiedBody(w, r)
 
@@ -798,9 +750,8 @@ func (p *Proxy) proxyToCompiledBackend(w http.ResponseWriter, r *http.Request, c
 	if len(backends) > 1 {
 		maxAttempts = 2
 
-		// Both Transport and ReverseProxy close the body even when dialing
-		// fails before the first read. Keep the original stream open across
-		// attempts and close it when proxying finishes.
+		// Transport and ReverseProxy close the body even on dial failure. The original
+		// stream stays open for a possible retry.
 		if r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0 {
 			defer r.Body.Close()
 			r = r.WithContext(r.Context())
@@ -833,9 +784,8 @@ func (p *Proxy) proxyToCompiledBackend(w http.ResponseWriter, r *http.Request, c
 	}
 }
 
-// proxyToAPIBackend forwards API traffic to the control plane's loopback
-// listener. There is exactly one backend, so no retry; if the control plane
-// is down (e.g. mid-upgrade) the client gets 503 and can retry.
+// proxyToAPIBackend returns 503 when the single control-plane backend is unavailable,
+// including during upgrades.
 func (p *Proxy) proxyToAPIBackend(w http.ResponseWriter, r *http.Request, startTime time.Time) {
 	p.proxyToCompiledAPIBackend(w, r, p.compiled.Load().apiBackend, startTime)
 }
@@ -868,19 +818,16 @@ func isDialError(err error) bool {
 	return ok && opErr.Op == "dial"
 }
 
-// handleACMEChallenge forwards ACME challenges to the certificate manager's HTTP-01 server.
 func (p *Proxy) handleACMEChallenge(w http.ResponseWriter, r *http.Request) {
 	p.acmeProxy.ServeHTTP(w, r)
 }
 
-// serveBodyTimeout answers a request whose client stopped sending its body.
 func (p *Proxy) serveBodyTimeout(pw *proxyAttemptWriter) {
 	pw.logged = true
 	p.logRequest(pw.req, http.StatusRequestTimeout, time.Since(pw.startTime))
 	p.serveErrorPage(pw.w, http.StatusRequestTimeout, "Request body timed out")
 }
 
-// serveErrorPage serves a simple error page.
 func (p *Proxy) serveErrorPage(w http.ResponseWriter, statusCode int, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(statusCode)
@@ -906,7 +853,6 @@ func (p *Proxy) serveErrorPage(w http.ResponseWriter, statusCode int, message st
 </html>`, statusCode, message, statusCode, message)
 }
 
-// logRequest logs an HTTP request in structured format.
 func (p *Proxy) logRequest(r *http.Request, statusCode int, duration time.Duration) {
 	if !p.logger.Enabled(r.Context(), slog.LevelInfo) {
 		return
@@ -936,7 +882,6 @@ func extractHost(hostPort string) string {
 	return strings.ToLower(host)
 }
 
-// isLoopbackAddr reports whether the remote address is a loopback IP.
 func isLoopbackAddr(remoteAddr string) bool {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {

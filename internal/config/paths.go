@@ -8,7 +8,6 @@ import (
 	"github.com/haloydev/haloy/internal/constants"
 )
 
-// expandPath handles tilde expansion for paths
 func expandPath(path string) (string, error) {
 	if strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()

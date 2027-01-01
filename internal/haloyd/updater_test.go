@@ -82,11 +82,9 @@ func TestShouldCleanupOldContainers(t *testing.T) {
 	}
 }
 
-// Regression test for https://github.com/haloydev/haloy/issues/27: after a
-// rolling deploy, the old container's stop events trigger an update carrying
-// the old deployment id. When another app changes in the same window the
-// update no longer returns early, and the cleanup must not treat the old id
-// as the one to keep.
+// Regression for https://github.com/haloydev/haloy/issues/27. A stop event carries the
+// old deployment ID. A concurrent change to another app can trigger cleanup with that
+// stale ID.
 func TestStaleBatchDoesNotCleanupCurrentDeployment(t *testing.T) {
 	const (
 		oldID = "001"
@@ -100,7 +98,6 @@ func TestStaleBatchDoesNotCleanupCurrentDeployment(t *testing.T) {
 		healthyContainerFor("app-b", "01jd00000000000000000000b1", "b1"),
 	})
 
-	// App A is deployed: the new container is healthy next to the old one.
 	dm.UpdateDeployments([]HealthyContainer{
 		healthyContainerFor("app-a", oldID, "a-old"),
 		healthyContainerFor("app-a", newID, "a-new"),

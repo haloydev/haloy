@@ -118,9 +118,8 @@ func (b *proxiedBody) abortIfIdle() {
 	_ = b.rc.SetReadDeadline(pastDeadline)
 }
 
-// Close closes the inbound body. An HTTP/1 body waits for a blocked read, so
-// the timeout must stay active until that returns. Afterwards the connection
-// may be reused and must not be touched.
+// Close can block on a pending HTTP/1 read, so its timeout remains active until Close
+// returns. The connection may be reused immediately afterwards.
 func (b *proxiedBody) Close() error {
 	err := b.ReadCloser.Close()
 	b.disableTimeout()

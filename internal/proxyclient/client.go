@@ -1,9 +1,5 @@
-// Package proxyclient is haloyd's client for the haloy-proxy control API.
-// Every push first writes the snapshot file (the proxy's durable
-// last-known-good boot config), then delivers the snapshot over the control
-// socket. A background reconcile loop re-pushes after the proxy restarts or
-// a push fails, so the two processes converge without haloyd ever crashing
-// on an unreachable proxy.
+// Package proxyclient delivers routing snapshots to haloy-proxy over its control
+// socket and reconciles them after failures or restarts.
 package proxyclient
 
 import (
@@ -26,10 +22,8 @@ import (
 	"github.com/haloydev/haloy/internal/proxywire"
 )
 
-// ErrUnreachable wraps transport-level failures talking to the proxy control
-// socket (proxy not running or restarting). The snapshot file is already
-// written when this is returned, so callers should log and continue; the
-// reconcile loop delivers the config once the proxy is back.
+// ErrUnreachable indicates a transport failure on the proxy control socket. After a
+// failed push the saved snapshot remains available for reconciliation.
 var ErrUnreachable = errors.New("haloy-proxy control socket unreachable")
 
 const (
@@ -48,8 +42,7 @@ type Client struct {
 	mu   sync.Mutex
 	last *proxywire.Snapshot
 
-	// reachable tracks reachability transitions so the reconcile loop logs
-	// once per outage instead of every tick.
+	// Reachability transitions limit logging to once per outage.
 	reachableMu sync.Mutex
 	unreachable bool
 }
@@ -75,15 +68,9 @@ func New(dataDir string, logger *slog.Logger) *Client {
 	}
 }
 
-// Push durably records the snapshot and delivers it to the proxy.
-//
-// The snapshot is validated, written to the snapshot file first (so a proxy
-// restart converges even if the socket push fails), then PUT to the control
-// socket. A transport failure is returned wrapped in ErrUnreachable; any
-// other error means the config was not accepted and must be treated as real.
+// Push validates and saves the snapshot before sending it to the proxy. A socket
+// failure returns ErrUnreachable and leaves the boot snapshot intact on disk.
 func (c *Client) Push(ctx context.Context, snap *proxywire.Snapshot) error {
-	// Validate before persisting: an invalid snapshot must never become the
-	// proxy's boot config.
 	if _, err := proxy.ConfigFromSnapshot(snap); err != nil {
 		return fmt.Errorf("invalid snapshot: %w", err)
 	}
@@ -160,7 +147,6 @@ func (c *Client) ReloadCerts(ctx context.Context) error {
 	return nil
 }
 
-// Status fetches the proxy's current status.
 func (c *Client) Status(ctx context.Context) (*proxywire.Status, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://haloy-proxy/v1/status", nil)
 	if err != nil {
@@ -207,10 +193,8 @@ func (c *Client) WaitReady(ctx context.Context, timeout time.Duration) error {
 	}
 }
 
-// Start launches the background reconcile loop. On every tick, if the proxy
-// is reachable and its config hash differs from the last pushed snapshot
-// (failed push, proxy restart, schema recovery), the snapshot is re-pushed.
-// The loop stops when ctx is cancelled.
+// Start periodically resends the latest snapshot when the proxy reports a different
+// hash. Cancellation of ctx stops the loop.
 func (c *Client) Start(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(reconcileInterval)
@@ -237,7 +221,6 @@ func (c *Client) reconcile(ctx context.Context) {
 
 	status, err := c.Status(ctx)
 	if err != nil {
-		// Logged once by setUnreachable; keep ticking until the proxy is back.
 		return
 	}
 	if status.ConfigHash == snap.Hash() {
@@ -250,7 +233,7 @@ func (c *Client) reconcile(ctx context.Context) {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Re-check: another push may have landed while we were unlocked.
+	// A concurrent push may have replaced the snapshot during the status check.
 	if c.last != snap {
 		return
 	}

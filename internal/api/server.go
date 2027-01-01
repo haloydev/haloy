@@ -49,9 +49,8 @@ func (s *APIServer) SetDomainPolicyFunc(fn func(config.TargetConfig, string, []s
 	s.domainPolicy = fn
 }
 
-// SetProxyStatusFunc wires the haloy-proxy status lookup used by the version
-// endpoint. It is optional; when unset or failing, proxy fields are omitted.
-// Call it before serving: handlers read it without synchronization.
+// SetProxyStatusFunc configures the version endpoint before serving begins. Handlers
+// read it without synchronization and omit proxy fields if the lookup is unavailable.
 func (s *APIServer) SetProxyStatusFunc(fn func(context.Context) (*proxywire.Status, error)) {
 	s.proxyStatus = fn
 }
@@ -68,16 +67,16 @@ func NewServer(apiToken string, db *storage.DB, logBroker logging.StreamPublishe
 		logLevel:         logLevel,
 		logger:           logging.NewLogger(logLevel, logBroker),
 		apiToken:         apiToken,
-		rateLimiter:      NewRateLimiter(rate.Limit(5), 10),   // 5 req/sec, burst of 10
-		layerRateLimiter: NewRateLimiter(rate.Limit(50), 100), // 50 req/sec, burst of 100 for layer uploads
+		rateLimiter:      NewRateLimiter(rate.Limit(5), 10),
+		layerRateLimiter: NewRateLimiter(rate.Limit(50), 100),
 		tunnelPolicy:     policy,
 		tunnelCapacity:   newTunnelCapacity(policy),
 		tunnelTracker:    newConnectionTracker(),
 	}
 	s.httpServer = &http.Server{
 		Handler:           s.router,
-		ReadHeaderTimeout: 5 * time.Second,  // Prevent Slowloris
-		IdleTimeout:       60 * time.Second, // Keep-alive connections
+		ReadHeaderTimeout: 5 * time.Second, // Prevent Slowloris
+		IdleTimeout:       60 * time.Second,
 	}
 	s.tunnelResolver = s.resolveTunnelTarget
 	s.tunnelDialer = defaultTunnelDialer

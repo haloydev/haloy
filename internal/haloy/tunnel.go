@@ -175,7 +175,6 @@ func runTunnel(ctx context.Context, targetConfig *config.TargetConfig, localPort
 		return fmt.Errorf("invalid server address: %w", err)
 	}
 
-	// Check if port is already in use
 	listenAddr := net.JoinHostPort("127.0.0.1", localPort)
 	checkConn, err := net.DialTimeout("tcp", listenAddr, 100*time.Millisecond)
 	if err == nil {
@@ -200,7 +199,6 @@ func runTunnel(ctx context.Context, targetConfig *config.TargetConfig, localPort
 	slots := make(chan struct{}, maxLocalTunnelConnections)
 	var handlers sync.WaitGroup
 
-	// Accept connections
 	for {
 		localConn, err := listener.Accept()
 		if err != nil {
@@ -222,14 +220,12 @@ func runTunnel(ctx context.Context, targetConfig *config.TargetConfig, localPort
 			continue
 		}
 
-		// Handle each connection in a goroutine
 		handlers.Add(1)
 		go func(local net.Conn) {
 			defer handlers.Done()
 			defer func() { <-slots }()
 			defer local.Close()
 
-			// Establish tunnel to server
 			remote, err := dialTunnel(ctx, host, useTLS, token, targetConfig.Name, remotePort, containerID)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -246,7 +242,6 @@ func runTunnel(ctx context.Context, targetConfig *config.TargetConfig, localPort
 			})
 			defer stopConnections()
 
-			// Bidirectional copy
 			var wg sync.WaitGroup
 
 			// Local -> Remote
@@ -291,9 +286,7 @@ func tunnelServerAddress(host string, useTLS bool) (string, error) {
 	return net.JoinHostPort(hostname, port), nil
 }
 
-// dialTunnel establishes a TCP tunnel to a container through the API server.
-// host should include the port (e.g., "example.com:443").
-// It returns a net.Conn that can be used to communicate with the container.
+// dialTunnel opens a TCP tunnel through the API server at host (including port).
 func dialTunnel(ctx context.Context, host string, useTLS bool, token, appName, remotePort, containerID string) (net.Conn, error) {
 	requestURL := &url.URL{
 		Scheme: "http",
@@ -446,8 +439,8 @@ func (r *tunnelHandshakeReader) disableLimit() {
 	r.limited = false
 }
 
-// tunnelConn wraps the HTTP response body for reading and the underlying connection for writing.
-// This is necessary because the HTTP client may have buffered data in resp.Body that we need to read.
+// tunnelConn reads through the response body because the HTTP client may already have
+// buffered tunnel data.
 type tunnelConn struct {
 	reader   io.Reader
 	writer   io.Writer
@@ -470,7 +463,6 @@ func (t *tunnelConn) Close() error {
 	return t.closer.Close()
 }
 
-// Implement net.Conn interface methods that we need
 func (t *tunnelConn) LocalAddr() net.Addr {
 	if conn, ok := t.closer.(net.Conn); ok {
 		return conn.LocalAddr()

@@ -12,26 +12,22 @@ import (
 )
 
 func TestGetBuilderWorkDir(t *testing.T) {
-	// Create a temporary directory structure for testing
 	tempDir, err := os.MkdirTemp("", "haloy-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
 	defer os.RemoveAll(tempDir)
 
-	// Create a subdirectory
 	subDir := filepath.Join(tempDir, "subdir")
 	if err := os.Mkdir(subDir, 0o755); err != nil {
 		t.Fatalf("failed to create subdir: %v", err)
 	}
 
-	// Create a config file
 	configFile := filepath.Join(tempDir, "haloy.yaml")
 	if err := os.WriteFile(configFile, []byte(""), 0o644); err != nil {
 		t.Fatalf("failed to create config file: %v", err)
 	}
 
-	// Create a config file in subdirectory
 	subConfigFile := filepath.Join(subDir, "haloy.yaml")
 	if err := os.WriteFile(subConfigFile, []byte(""), 0o644); err != nil {
 		t.Fatalf("failed to create sub config file: %v", err)

@@ -212,7 +212,8 @@ func TestHandleImageAssembleStopsWhenDockerRejectsStream(t *testing.T) {
 		fmt.Fprintln(w, `{"errorDetail":{"message":"load rejected"}}`)
 	})
 
-	// Keep the producer writing past the transport's buffers.
+	// The assembled image exceeds the transport buffers, so the producer is still
+	// writing when Docker rejects it.
 	content := strings.Repeat("x", 1<<20)
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 	rr := httptest.NewRecorder()

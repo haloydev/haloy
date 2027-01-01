@@ -105,12 +105,10 @@ func stopApp(ctx context.Context, targetConfig *config.TargetConfig, targetServe
 	}
 	path := fmt.Sprintf("stop/%s", appName)
 
-	// Validate that removeVolumes requires removeContainers
 	if removeVolumes && !removeContainers {
 		return &PrefixedError{Err: fmt.Errorf("--remove-volumes requires --remove-containers"), Prefix: prefix}
 	}
 
-	// Add query parameters for flags
 	var queryParams []string
 	if removeContainers {
 		queryParams = append(queryParams, "remove-containers=true")

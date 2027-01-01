@@ -49,7 +49,6 @@ func (s *APIServer) handleExec() http.HandlerFunc {
 			return
 		}
 
-		// Execute command on each target container concurrently
 		results := make([]apitypes.ExecResult, len(targetIDs))
 		var wg sync.WaitGroup
 

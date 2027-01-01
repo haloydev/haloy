@@ -20,8 +20,8 @@ import (
 // maxSnapshotBodySize bounds config pushes; even large installs are far below this.
 const maxSnapshotBodySize = 16 << 20 // 16 MiB
 
-// controlServer serves the local control API on a unix domain socket. haloyd
-// is the only client; the socket's file permissions are the auth boundary.
+// controlServer exposes the local control API to haloyd. Unix socket permissions
+// control access.
 type controlServer struct {
 	proxy       *proxy.Proxy
 	certManager *proxy.CertManager
@@ -58,9 +58,6 @@ func newControlServer(p *proxy.Proxy, certManager *proxy.CertManager, logger *sl
 	return c
 }
 
-// recordApplied records where the current config came from, for the status
-// endpoint. Used at startup when the snapshot file is applied before the
-// control socket exists.
 func (c *controlServer) recordApplied(snap *proxywire.Snapshot, loadedFrom string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -118,7 +115,6 @@ func (c *controlServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, proxywire.ErrSchemaTooNew) {
-			// Keep the current config; haloyd must not downgrade us blindly.
 			status = http.StatusConflict
 		}
 		c.logger.Warn("Rejected config push", "error", err)

@@ -44,7 +44,6 @@ func newTestMonitor(
 	return monitor, server.Close
 }
 
-// mockTargetProvider implements TargetProvider for testing.
 type mockTargetProvider struct {
 	mu      sync.Mutex
 	targets []Target
@@ -62,7 +61,6 @@ func (m *mockTargetProvider) SetTargets(targets []Target) {
 	m.targets = targets
 }
 
-// mockConfigUpdater implements ConfigUpdater for testing.
 type mockConfigUpdater struct {
 	mu             sync.Mutex
 	calls          int
@@ -109,16 +107,12 @@ func TestHealthMonitor_StartStop(t *testing.T) {
 		monitor, closeServer := newTestMonitor(t, config, &mockTargetProvider{}, &mockConfigUpdater{}, nil)
 		defer closeServer()
 
-		// Start should work
 		monitor.Start()
 
-		// Double start should be no-op
 		monitor.Start()
 
-		// Stop should work
 		monitor.Stop()
 
-		// Double stop should be no-op
 		monitor.Stop()
 	})
 }
@@ -160,7 +154,6 @@ func TestHealthMonitor_DetectsUnhealthy(t *testing.T) {
 
 		monitor.Start()
 
-		// Make server unhealthy
 		healthy.Store(false)
 
 		waitForCondition(t, 2*time.Second, func() bool {
@@ -178,7 +171,7 @@ func TestHealthMonitor_DetectsUnhealthy(t *testing.T) {
 
 func TestHealthMonitor_DetectsRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var healthy atomic.Bool // Start unhealthy
+		var healthy atomic.Bool
 
 		config := Config{
 			Enabled:  true,
@@ -219,7 +212,6 @@ func TestHealthMonitor_DetectsRecovery(t *testing.T) {
 			return healthyCount == 0 && unhealthyCount == 1
 		}, "backend did not become unhealthy before recovery phase")
 
-		// Make server healthy
 		healthy.Store(true)
 
 		waitForCondition(t, 2*time.Second, func() bool {
@@ -254,7 +246,6 @@ func TestHealthMonitor_NoTargets(t *testing.T) {
 
 		monitor.Stop()
 
-		// Updater should not be called when there are no targets
 		if updater.GetCalls() > 0 {
 			t.Errorf("OnHealthChange called %d times with no targets", updater.GetCalls())
 		}
@@ -289,7 +280,6 @@ func TestHealthMonitor_DynamicTargets(t *testing.T) {
 			return healthy == 1
 		}, "initial target did not become healthy within timeout")
 
-		// Add a new target
 		provider.SetTargets([]Target{
 			{ID: "a", IP: "example.com", Port: "80", HealthCheckPath: "/health"},
 			{ID: "b", IP: "example.com", Port: "80", HealthCheckPath: "/health"},

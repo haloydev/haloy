@@ -161,7 +161,6 @@ func checkDataDir() checkResult {
 		}
 	}
 
-	// Check permissions
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if ok {
 		mode := info.Mode().Perm()
@@ -172,7 +171,6 @@ func checkDataDir() checkResult {
 				message: fmt.Sprintf("incorrect permissions %o (expected 700): %s", mode, dataDir),
 			}
 		}
-		// Check owner is haloy user or root
 		if stat.Uid != 0 {
 			return checkResult{
 				name:    "Data directory",
@@ -199,7 +197,6 @@ func checkConfigFiles() checkResult {
 		}
 	}
 
-	// Check .env file
 	envPath := filepath.Join(configDir, constants.ConfigEnvFileName)
 	if _, err := os.Stat(envPath); os.IsNotExist(err) {
 		return checkResult{
@@ -209,7 +206,6 @@ func checkConfigFiles() checkResult {
 		}
 	}
 
-	// Check haloyd.yaml
 	yamlPath := filepath.Join(configDir, constants.HaloydConfigFileName)
 	if _, err := os.Stat(yamlPath); os.IsNotExist(err) {
 		return checkResult{
@@ -219,7 +215,6 @@ func checkConfigFiles() checkResult {
 		}
 	}
 
-	// Try to load and validate config
 	cfg, err := config.LoadHaloydConfig(yamlPath)
 	if err != nil {
 		return checkResult{
@@ -253,7 +248,6 @@ func checkConfigFiles() checkResult {
 }
 
 func checkDocker() checkResult {
-	// Check if docker command exists
 	if _, err := exec.LookPath("docker"); err != nil {
 		return checkResult{
 			name:    "Docker",
@@ -262,7 +256,6 @@ func checkDocker() checkResult {
 		}
 	}
 
-	// Check if Docker daemon is running
 	cmd := exec.Command("docker", "info")
 	if err := cmd.Run(); err != nil {
 		return checkResult{
@@ -272,7 +265,6 @@ func checkDocker() checkResult {
 		}
 	}
 
-	// Get Docker version
 	versionCmd := exec.Command("docker", "--version")
 	output, err := versionCmd.Output()
 	if err != nil {
@@ -286,7 +278,7 @@ func checkDocker() checkResult {
 	return checkResult{
 		name:    "Docker",
 		passed:  true,
-		message: string(output[:len(output)-1]), // trim newline
+		message: string(output[:len(output)-1]),
 	}
 }
 

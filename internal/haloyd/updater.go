@@ -25,9 +25,7 @@ type Updater struct {
 	deploymentManager *DeploymentManager
 	certManager       certRefresher
 	publisher         *routePublisher
-	// mu serializes Update calls. Concurrent updates would race on the
-	// deployments map: the slower one would overwrite newer state with its
-	// stale discovery snapshot and push a stale proxy config.
+	// mu prevents slower updates from overwriting newer routes.
 	mu sync.Mutex
 }
 
@@ -37,9 +35,7 @@ type UpdaterConfig struct {
 	CertManager       *CertificatesManager
 	ProxyPusher       ProxyPusher
 	APIDomain         string
-	// Logger receives publisher messages that concern the whole server, so
-	// they do not end up in the log stream of whichever deployment happened
-	// to trigger the publication.
+	// Logger keeps server-wide messages out of deployment logs.
 	Logger *slog.Logger
 }
 
@@ -57,7 +53,7 @@ type TriggeredByApp struct {
 	appName           string
 	domains           []config.Domain
 	deploymentID      string
-	dockerEventAction events.Action // Action that triggered the update (e.g., "start", "stop", etc.)
+	dockerEventAction events.Action
 }
 
 func (tba *TriggeredByApp) Validate() error {
@@ -85,15 +81,13 @@ func (tba *TriggeredByApp) Validate() error {
 type TriggerReason int
 
 const (
-	TriggerReasonInitial    TriggerReason = iota // Initial update at startup
-	TriggerReasonAppUpdated                      // An app container was stopped, killed or removed
-	TriggerPeriodicRefresh                       // Periodic refresh (e.g., every 5 minutes)
+	TriggerReasonInitial    TriggerReason = iota
+	TriggerReasonAppUpdated               // An app container was stopped, killed or removed
+	TriggerPeriodicRefresh
 )
 
-// UpdateResult contains information about the update operation.
 type UpdateResult struct {
-	// FailedContainers contains containers that failed discovery or health check.
-	// This is used by the caller to determine if a triggered app deployment failed.
+	// FailedContainers covers both discovery and health check failures.
 	FailedContainers []FailedContainer
 }
 
@@ -117,7 +111,6 @@ func (u *Updater) Update(ctx context.Context, logger *slog.Logger, reason Trigge
 	result.FailedContainers = append(result.FailedContainers, discoveryFailed...)
 	result.FailedContainers = append(result.FailedContainers, healthCheckFailed...)
 
-	// Log warnings for partial replica failures (some healthy, some failed for same app)
 	logPartialReplicaFailures(healthy, healthCheckFailed, logger)
 
 	return result, u.reconcile(ctx, logger, reason, app, healthy)
@@ -126,9 +119,8 @@ func (u *Updater) Update(ctx context.Context, logger *slog.Logger, reason Trigge
 func (u *Updater) reconcile(ctx context.Context, logger *slog.Logger, reason TriggerReason, app *TriggeredByApp, healthy []HealthyContainer) error {
 	deploymentsHasChanged := u.deploymentManager.UpdateDeployments(healthy)
 
-	// Certificate maintenance must run even when deployments are unchanged:
-	// renewals come due by expiry alone, and a failed obtain (e.g. DNS not
-	// ready yet after a domain change) is retried on later refreshes.
+	// Certificates can expire or need another attempt after a DNS failure even when
+	// deployments are unchanged.
 	certDomains, err := u.deploymentManager.GetCertificateDomains()
 	if err != nil {
 		return fmt.Errorf("failed to get certificate domains: %w", err)
@@ -148,7 +140,6 @@ func (u *Updater) reconcile(ctx context.Context, logger *slog.Logger, reason Tri
 		}
 	}
 
-	// Log successful health checks
 	if len(healthy) > 0 {
 		apps := make(map[string]struct{})
 		for _, c := range healthy {
@@ -162,19 +153,13 @@ func (u *Updater) reconcile(ctx context.Context, logger *slog.Logger, reason Tri
 		}
 	}
 
-	// Make discovered healthy containers routable before synchronous
-	// certificate renewal. Existing certificates can still serve traffic, ACME
-	// challenges are forwarded to haloyd regardless of the route table, and a
-	// transient ACME failure should not leave the proxy config stale or the
-	// route table empty on startup.
+	// Publishing routes first lets existing certificates serve traffic during ACME
+	// failures. Challenge forwarding is independent of the route table.
 	unreachable := false
 	if publish {
 		if err := u.publisher.publish(ctx); err != nil {
 			if !errors.Is(err, proxyclient.ErrUnreachable) {
-				// An unconfirmed publisher republishes on every reconcile,
-				// so while pushes keep failing this is the only certificate
-				// maintenance that runs. Renewals must not wait for routing
-				// to recover.
+				// Repeated push failures bypass normal renewal.
 				if reason != TriggerReasonInitial {
 					u.certManager.Refresh(logger, certDomains)
 				}
@@ -190,10 +175,7 @@ func (u *Updater) reconcile(ctx context.Context, logger *slog.Logger, reason Tri
 		}
 	}
 
-	// Certificates refresh logic based on trigger reason.
-	// If an app is provided we refresh the certs synchronously so we can log the result.
-	// Otherwise, we refresh them asynchronously to avoid blocking the main update process.
-	// We also refresh the certs for that app only.
+	// App deployments wait for certificate results for their own domains.
 	var domains []config.Domain
 	if eligible {
 		domains = deployments[app.appName].Labels.Domains
@@ -216,7 +198,7 @@ func (u *Updater) reconcile(ctx context.Context, logger *slog.Logger, reason Tri
 			return fmt.Errorf("failed to refresh certificates for app %s: %w", app.appName, err)
 		}
 	} else if reason == TriggerReasonInitial {
-		// Refresh synchronously on initial update so we can log api domain setup.
+		// Startup waits for certificate results to report API domain setup.
 		if err := u.certManager.RefreshSync(logger, certDomains); err != nil {
 			return err
 		}
@@ -234,11 +216,8 @@ func (u *Updater) reconcile(ctx context.Context, logger *slog.Logger, reason Tri
 	return nil
 }
 
-// shouldCleanupOldContainers reports whether the containers of other
-// deployments of the triggering app may be stopped and removed. That is only
-// safe when the triggering deployment is the app's healthy current one: a
-// batch made of an old container's stop events carries the old id, and a
-// failed new deployment must not take the healthy old one down with it.
+// Cleanup is safe only for the current healthy deployment. A stop event can carry an
+// old ID, and a failed rollout can leave the old deployment serving traffic.
 func shouldCleanupOldContainers(deployments map[string]Deployment, app *TriggeredByApp) bool {
 	if app == nil || !app.startedSelected {
 		return false
@@ -247,8 +226,6 @@ func shouldCleanupOldContainers(deployments map[string]Deployment, app *Triggere
 	return ok && current.Labels != nil && current.Labels.DeploymentID == app.deploymentID
 }
 
-// logFailedContainers logs warnings about containers that failed during a specific phase.
-// The final deployment success/failure is logged by the caller (haloyd.go).
 func logFailedContainers(failed []FailedContainer, logger *slog.Logger, phase string) {
 	for _, f := range failed {
 		if f.Labels != nil {
@@ -265,11 +242,9 @@ func logFailedContainers(failed []FailedContainer, logger *slog.Logger, phase st
 	}
 }
 
-// logPartialReplicaFailures logs warnings when some replicas of the same deployment are healthy but others failed.
-// This only logs warnings for actual partial failures within a single deployment, not when a new deployment
-// fails while an old deployment is still running.
+// logPartialReplicaFailures groups results by deployment ID so an older healthy
+// deployment cannot mask a failed rollout.
 func logPartialReplicaFailures(healthy []HealthyContainer, failed []FailedContainer, logger *slog.Logger) {
-	// Build map of healthy apps by deployment ID: map[appName][deploymentID]count
 	healthyApps := make(map[string]map[string]int)
 	for _, c := range healthy {
 		if healthyApps[c.Labels.AppName] == nil {
@@ -278,7 +253,6 @@ func logPartialReplicaFailures(healthy []HealthyContainer, failed []FailedContai
 		healthyApps[c.Labels.AppName][c.Labels.DeploymentID]++
 	}
 
-	// Build map of failed apps by deployment ID: map[appName][deploymentID]count
 	failedApps := make(map[string]map[string]int)
 	for _, f := range failed {
 		if f.Labels != nil {
@@ -289,13 +263,11 @@ func logPartialReplicaFailures(healthy []HealthyContainer, failed []FailedContai
 		}
 	}
 
-	// Only log warnings when there are both healthy AND failed containers with the SAME deployment ID
 	for appName, failedDeployments := range failedApps {
 		healthyDeployments, hasHealthy := healthyApps[appName]
 		if hasHealthy {
 			for deploymentID, failedCount := range failedDeployments {
 				if healthyCount, sameDeployment := healthyDeployments[deploymentID]; sameDeployment {
-					// True partial failure: some replicas of the same deployment succeeded, others failed
 					logger.Warn("Partial replica failure: some containers of the same deployment failed health check but deployment continues with healthy instances",
 						"app", appName,
 						"deployment_id", deploymentID,
@@ -307,7 +279,6 @@ func logPartialReplicaFailures(healthy []HealthyContainer, failed []FailedContai
 	}
 }
 
-// GetAppFailures returns failures for a specific app from the update result.
 func (r *UpdateResult) GetAppFailures(appName string) []FailedContainer {
 	var failures []FailedContainer
 	for _, f := range r.FailedContainers {

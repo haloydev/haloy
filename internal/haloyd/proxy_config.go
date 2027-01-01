@@ -87,8 +87,8 @@ func (policy domainPolicy) buildSnapshot(deployments, failedDeployments map[stri
 		addRoutes(appName, d, nil, true)
 	}
 
-	// Resolve all claims together, including failed deployments. Never let
-	// a public claimant inherit a protected host because of iteration order.
+	// Resolving all claims together prevents iteration order from giving a protected
+	// host to a public deployment.
 	conflicts := make(map[string][]string)
 	for host, c := range claims {
 		if c.protected && (c.denied || len(c.apps) > 1 || strings.EqualFold(host, apiDomain)) {

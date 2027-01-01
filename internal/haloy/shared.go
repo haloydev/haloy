@@ -50,8 +50,7 @@ func checkServerAuth(ctx context.Context, server string, targetConfig *config.Ta
 	return capabilitySet(version), nil
 }
 
-// Authenticate once per server, but expose the result for every selected
-// target so deployment checks don't depend on map iteration order.
+// Targets on the same server share one authentication result.
 func checkServersAuth(ctx context.Context, targets map[string]config.TargetConfig) (map[string]serverCapabilities, error) {
 	byServer := make(map[string]serverCapabilities)
 	byTarget := make(map[string]serverCapabilities)
